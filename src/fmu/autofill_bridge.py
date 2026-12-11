@@ -204,14 +204,22 @@ def _extract_raw_from_source(
         if isinstance(raw, str):
             raw = json.loads(raw)
         if isinstance(raw, dict):
-            if not raw.get("url") and hasattr(source, "url"):
-                live_u = source.url() if callable(source.url) else str(source.url)
-                raw["url"] = live_u
+            tab_url = getattr(source, "url", None)
+            if callable(tab_url):
+                tab_url = tab_url()
+            document_url = raw.get("url")
+            live_url = tab_url or document_url
+            live_origin = normalize_target_origin(live_url)
+            if tab_url and document_url and normalize_target_origin(document_url) != live_origin:
+                raise ValueError("Extracted document origin does not match the live tab origin")
+            if live_url and target_origin is not None and normalize_target_origin(target_origin) != live_origin:
+                raise ValueError("Requested target_origin does not match the live tab origin")
+            raw["url"] = live_url or target_origin
             return raw
         raise RuntimeError(f"Unexpected form extraction response from tab: {type(raw).__name__}")
 
     if isinstance(source, dict):
-        return dict(source)
+        return {**source, "url": target_origin or source.get("url")}
 
     if isinstance(source, list):
         return {"fields": list(source), "url": target_origin or ""}
@@ -244,7 +252,7 @@ def prepare_autofill_plan(
             if cleaned:
                 fields.append(cleaned)
 
-    resolved_origin = normalize_target_origin(target_origin or raw.get("url"))
+    resolved_origin = normalize_target_origin(raw.get("url"))
     otp_fields: list[dict[str, Any]] = []
     credential_fields: list[dict[str, Any]] = []
     financial_fields: list[dict[str, Any]] = []

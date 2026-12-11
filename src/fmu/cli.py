@@ -1418,12 +1418,58 @@ def _run_headlessify_cli(argv: list[str], *, bin_path: Path | None = None) -> in
         except ValueError:
             return 1
 
+    if "--help" in rest:
+        sys.stdout.write(usage)
+        return 0
     sys.stderr.write(f"Unknown headlessify subcommand: {sub}\n{usage}")
     return 2
 
 
-def _dispatch_cli(bin_path: Path | None = None) -> int:
-    if len(sys.argv) >= 2 and sys.argv[1] in ("-h", "--help", "help"):
+def _dispatch_cli(bin_path: Path | None, *, help_requested: bool) -> int:
+    command = sys.argv[1] if len(sys.argv) >= 2 else ""
+    args = ["--help"] if help_requested else sys.argv[2:]
+    if command in ("update", "--update"):
+        return _run_update_cli(args)
+    if command in ("setup", "install-skill", "--install-skill"):
+        from fmu.setup_cmd import run_setup
+
+        return run_setup(args)
+    if command in ("autofill-plan", "--autofill-plan"):
+        return _run_autofill_plan_cli(args, bin_path=bin_path)
+    if command in ("site", "--site"):
+        return _run_site_cli(args, bin_path=bin_path)
+    if command in ("opencli", "--opencli"):
+        return _run_opencli_cli(args, bin_path=bin_path)
+    if command in ("headlessify", "--headlessify"):
+        if help_requested:
+            args = sys.argv[2:3] + ["--help"]
+        return _run_headlessify_cli(args, bin_path=bin_path)
+    if command in ("replay", "--replay", "trace-html"):
+        if help_requested or "help" in args:
+            sys.stdout.write(
+                "Usage: fmu replay <trace.jsonl> [-o out.html|out.svg]\n"
+                "  Render an FMU_TRACE=<file> (or perf log) run as an HTML/animated-SVG replay\n"
+                "  with @uid bounds, +/~/- diff counts, and per-step ms HUD.\n"
+            )
+            return 0
+        from fmu.replay import render_trace
+
+        out_path = None
+        if "-o" in args:
+            i = args.index("-o")
+            out_path = args[i + 1] if i + 1 < len(args) else None
+            args = args[:i] + args[i + 2 :]
+        if len(args) != 1 or (("-o" in sys.argv[2:]) and not out_path):
+            sys.stderr.write("Usage: fmu replay <trace.jsonl> [-o out.html|out.svg]\n")
+            return 2
+        try:
+            dest = render_trace(args[0], out_path)
+        except (OSError, ValueError) as exc:
+            sys.stderr.write(f"Error: {exc}\n")
+            return 1
+        sys.stdout.write(f'# fmu-replay out="{dest}"\n')
+        return 0
+    if help_requested:
         sys.stdout.write(USAGE_TEXT)
         return 0
     if len(sys.argv) >= 2 and sys.argv[1] in ("-v", "--version", "version"):
@@ -1434,8 +1480,6 @@ def _dispatch_cli(bin_path: Path | None = None) -> int:
     if len(sys.argv) >= 2 and sys.argv[1] in ("--status", "status", "--menubar"):
         _run_status_cli(sys.argv[2:])
         return 0
-    if len(sys.argv) >= 2 and sys.argv[1] in ("update", "--update"):
-        return _run_update_cli(sys.argv[2:])
     if len(sys.argv) >= 2 and sys.argv[1] in ("--highlight", "highlight"):
         from fmu.mac_engine import highlight_target_window
 
@@ -1485,44 +1529,6 @@ def _dispatch_cli(bin_path: Path | None = None) -> int:
                 days = max(1, int(arg))
         sys.stdout.write(build_perf_report(days=days, fmt=fmt) + "\n")
         return 0
-    if len(sys.argv) >= 2 and sys.argv[1] in ("replay", "--replay", "trace-html"):
-        args = sys.argv[2:]
-        if any(a in ("-h", "--help", "help") for a in args):
-            sys.stdout.write(
-                "Usage: fmu replay <trace.jsonl> [-o out.html|out.svg]\n"
-                "  Render an FMU_TRACE=<file> (or perf log) run as an HTML/animated-SVG replay\n"
-                "  with @uid bounds, +/~/- diff counts, and per-step ms HUD.\n"
-            )
-            return 0
-        from fmu.replay import render_trace
-
-        out_path = None
-        if "-o" in args:
-            i = args.index("-o")
-            out_path = args[i + 1] if i + 1 < len(args) else None
-            args = args[:i] + args[i + 2 :]
-        if len(args) != 1 or (("-o" in sys.argv[2:]) and not out_path):
-            sys.stderr.write("Usage: fmu replay <trace.jsonl> [-o out.html|out.svg]\n")
-            return 2
-        try:
-            dest = render_trace(args[0], out_path)
-        except (OSError, ValueError) as exc:
-            sys.stderr.write(f"Error: {exc}\n")
-            return 1
-        sys.stdout.write(f'# fmu-replay out="{dest}"\n')
-        return 0
-    if len(sys.argv) >= 2 and sys.argv[1] in ("setup", "install-skill", "--install-skill"):
-        from fmu.setup_cmd import run_setup
-
-        return run_setup(sys.argv[2:])
-    if len(sys.argv) >= 2 and sys.argv[1] in ("autofill-plan", "--autofill-plan"):
-        return _run_autofill_plan_cli(sys.argv[2:], bin_path=bin_path)
-    if len(sys.argv) >= 2 and sys.argv[1] in ("site", "--site"):
-        return _run_site_cli(sys.argv[2:], bin_path=bin_path)
-    if len(sys.argv) >= 2 and sys.argv[1] in ("opencli", "--opencli"):
-        return _run_opencli_cli(sys.argv[2:], bin_path=bin_path)
-    if len(sys.argv) >= 2 and sys.argv[1] in ("headlessify", "--headlessify"):
-        return _run_headlessify_cli(sys.argv[2:], bin_path=bin_path)
     if len(sys.argv) >= 2 and sys.argv[1] in ("mcp", "--mcp"):
         serve_mcp(bin_path)
         return 0
@@ -1601,10 +1607,12 @@ def _dispatch_cli(bin_path: Path | None = None) -> int:
 
 
 def main(bin_path: Path | None = None) -> None:
-    want_auto = _should_run_cli_auto_update(sys.argv)
-    want_notice = _should_emit_tty_update_notice(sys.argv)
+    args = sys.argv[1:]
+    help_requested = args[:1] == ["help"] or "-h" in args or "--help" in args
+    want_auto = not help_requested and _should_run_cli_auto_update(sys.argv)
+    want_notice = not help_requested and _should_emit_tty_update_notice(sys.argv)
     bg_thread = _start_bg_update_check(run_sync=want_auto) if (want_auto or want_notice) else None
-    rc = _dispatch_cli(bin_path)
+    rc = _dispatch_cli(bin_path, help_requested=help_requested)
     if want_notice and rc == 0:
         _maybe_print_tty_update_notice(bg_thread)
     if rc != 0:

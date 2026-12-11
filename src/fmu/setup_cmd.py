@@ -373,6 +373,10 @@ def run_setup(
     args = parser.parse_args(argv)
 
     if args.captcha_solver:
+        if args.dry_run:
+            print(f"Would validate the {args.captcha_solver} API key and save it to ~/.fmu/captcha_solver.json")
+            return 0
+
         import getpass
 
         from .captcha_solver import CaptchaSolverError, configure_solver

@@ -29,7 +29,7 @@ sys.path.insert(0, str(ROOT / "src"))
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from _bg_harness import run_bg_node, spawn_bg_node, stop_bg_node  # noqa: E402
+from _bg_harness import run_bg_json, run_bg_node, spawn_bg_node, stop_bg_node  # noqa: E402
 
 from fmu import browser_engine as be  # noqa: E402
 from fmu.cua_runtime import FasterMacUseRuntime  # noqa: E402
@@ -710,6 +710,49 @@ globalThis.chrome = {{
 
 
 class TestEvalCompactionWaitForFastFailAndReload(unittest.TestCase):
+    def test_mv3_evaluate_lost_reply_does_not_repeat_side_effect(self) -> None:
+        preamble = r"""
+const page = { saved: 0 };
+let loseReply = "";
+globalThis.chrome = {
+  tabs: { onRemoved: { addListener() {} }, get: async id => ({ id, status: "complete" }) },
+  alarms: { create() {}, onAlarm: { addListener() {} } },
+  debugger: {
+    async attach() {},
+    async sendCommand(_target, method, params) {
+      if (method !== "Runtime.evaluate" || !params.expression.includes("page.")) return {};
+      const value = Function("page", `return (${params.expression})`)(page);
+      if (loseReply) {
+        const message = loseReply;
+        loseReply = "";
+        throw new Error(message);
+      }
+      return { result: { value } };
+    }
+  }
+};
+"""
+        body = r"""
+const results = [];
+for (const message of [
+  "Execution context was destroyed, most likely because of a navigation",
+  "Frame was detached",
+  "Detached while handling command."
+]) {
+  page.saved = 0;
+  loseReply = message;
+  const write = await handleRpc({ id: 1, method: "evaluate", params: { tabId: 7, expression: "() => ++page.saved" } });
+  const read = await handleRpc({ id: 2, method: "evaluate", params: { tabId: 7, expression: "page.saved" } });
+  results.push({ message, write, read });
+}
+return results;
+"""
+        for case in run_bg_json(preamble, body):
+            with self.subTest(error=case["message"]):
+                self.assertEqual(case["read"], {"id": 2, "result": 1})
+                self.assertNotIn("result", case["write"])
+                self.assertIn("indeterminate", case["write"]["error"].lower())
+
     def test_large_eval_dedup_append_delta_and_diff_false_override(self) -> None:
         eng = be.BrowserEngine()
         try:

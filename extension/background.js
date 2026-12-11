@@ -46,7 +46,6 @@ import {
   disableAllFetchInterception,
   ensureDebuggerAndFocusEmulation,
   sendDebuggerCommand,
-  waitForNavigationSettlement,
   getLiveTabOrThrow,
   ensureResponsiveTabDebugger,
   evalInTab
@@ -856,20 +855,15 @@ async function handleRpc(msg) {
           await enableFetchDownloadInterception(tabId);
         }
       }
-      let val;
       try {
-        try {
-          val = await evalInTab(tabId, wrappedExpr, awaitPromise);
-        } catch (evalErr) {
-          if (!isNavigationError(evalErr)) throw evalErr;
-          const navSt = await waitForNavigationSettlement(tabId, "", 10000);
-          if (!navSt.alive) throw evalErr;
-          val = await evalInTab(tabId, wrappedExpr, awaitPromise);
-        }
+        const result = await evalInTab(tabId, wrappedExpr, awaitPromise);
+        return { id, result };
+      } catch (err) {
+        if (!isNavigationError(err)) throw err;
+        return { id, error: `Evaluation outcome is indeterminate after navigation. ${err.message || err}` };
       } finally {
         if (trackDownloadAction) endAgentDownloadAction();
       }
-      return { id, result: val };
     }
     if (method === "executeBatch") {
       return await handleExecuteBatch(id, params);

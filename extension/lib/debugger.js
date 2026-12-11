@@ -238,6 +238,11 @@ export async function sendDebuggerCommand(tabId, method, commandParams = {}, exp
     const msg = String((err && err.message) || err || "").toLowerCase();
     if (expectedNavGen === null && (msg.includes("not attached") || msg.includes("detached"))) {
       attachedDebuggers.delete(tabId);
+      // A rejected evaluation can lose its reply after the page has already applied its effects.
+      if (method === "Runtime.evaluate" && commandParams.throwOnSideEffect !== true && commandParams.expression !== "1") {
+        if (isNavigationError(err)) throw err;
+        throw new Error(`Evaluation outcome is indeterminate after the debugger disconnected. ${err.message || err}`);
+      }
       await ensureDebuggerAndFocusEmulation(tabId);
       return await chrome.debugger.sendCommand({ tabId }, method, commandParams);
     }

@@ -6407,7 +6407,6 @@ globalThis.chrome = {{
 
         # 3. --live-view invalid/missing values report clear error (not JSON parse error) with exit 2
         for bad_args, expected_token in [
-            (["--live-view", "--help"], "--help"),
             (["--live-view", "maybe"], "maybe"),
             (["--live-view"], "requires a value"),
         ]:
@@ -6437,6 +6436,43 @@ globalThis.chrome = {{
             self.assertIn("Would install Antigravity plugin", dry_proc.stdout)
             self.assertIn(str(Path(tmp).resolve()), dry_proc.stdout)
             self.assertNotIn("plugin ready (~/", dry_proc.stdout)
+
+    def test_cli_help_precedes_mutations_and_updates(self) -> None:
+        import io
+        from fmu import cli
+
+        cases = [
+            (["--help", "--stop"], "fmu --stop", "fmu.mac_engine.engage_user_stop"),
+            (["--stop", "-h"], "fmu --stop", "fmu.mac_engine.engage_user_stop"),
+            (["--shutdown", "--help"], "fmu --shutdown", "fmu.cli.execute_traced"),
+            (["--reset", "--help"], "fmu --reset", "fmu.mac_engine.clear_user_stop"),
+            (["--cleanup-tabs", "-h", "--force"], "fmu --cleanup-tabs", "fmu.cli.execute_traced"),
+            (["--live-view", "--help"], "fmu --live-view", "fmu.mac_engine.MacNativeEngine"),
+            (["--perf", "--clear", "-h"], "fmu --perf --clear", "fmu.telemetry.clear_perf_logs"),
+            (["site", "delete", "example", "--help"], "fmu site delete", "fmu.headlessify.delete_adapter"),
+            (["opencli", "example", "write", "-h"], "fmu opencli", "fmu.cli.execute_via_daemon"),
+            (["headlessify", "watch", "--out", "-h"], "fmu headlessify watch", "fmu.cli.execute_via_daemon"),
+            (["setup", "--all", "--help"], "fmu setup", "fmu.setup_cmd.install_skill"),
+        ]
+        with (
+            mock.patch.object(cli, "_start_bg_update_check") as update_check,
+            mock.patch.object(cli, "_maybe_print_tty_update_notice") as update_notice,
+            mock.patch.object(sys.stderr, "isatty", return_value=True),
+        ):
+            for args, usage, mutation in cases:
+                with (
+                    self.subTest(args=args),
+                    mock.patch.object(sys, "argv", ["fmu", *args]),
+                    mock.patch(mutation, side_effect=AssertionError(f"Help dispatched {mutation}")),
+                    contextlib.redirect_stdout(io.StringIO()) as out,
+                ):
+                    try:
+                        cli.main()
+                    except SystemExit as exc:
+                        self.assertEqual(exc.code, 0)
+                    self.assertIn(usage, out.getvalue())
+            update_check.assert_not_called()
+            update_notice.assert_not_called()
 
     def test_stop_gate_blocks_substring_and_mixed_payload_bypasses(self) -> None:
         from fmu import cli

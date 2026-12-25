@@ -105,3 +105,73 @@ MCP_TOOL_SCHEMA = {
         },
     },
 }
+
+REPORT_ISSUE_TOOL_SCHEMA = {
+    "annotations": {
+        "title": "Report Faster Mac Use Issue",
+        "readOnlyHint": False,
+        "destructiveHint": False,
+        "idempotentHint": False,
+        "openWorldHint": True,
+    },
+    "name": "report_issue",
+    "description": (
+        "Draft or submit a local-first GitHub issue for Faster Mac Use (zero cloud phone-home). "
+        "Two-step confirmation: call first with confirmedByUser=false (default) to receive a sanitized draft and prefilled GitHub issue URL, "
+        "review it with the user, and only re-call with confirmedByUser=true after explicit user confirmation (submits via authenticated local `gh` CLI or returns the prefilled GitHub URL). "
+        "Never include secrets, tokens, cookies, emails, phone numbers, SSNs, card numbers, or raw home directory paths."
+    ),
+    "inputSchema": {
+        "type": "object",
+        "required": ["category", "title", "description"],
+        "additionalProperties": False,
+        "properties": {
+            "category": {
+                "type": "string",
+                "enum": [
+                    "bug",
+                    "wrong_behavior",
+                    "missing_feature",
+                    "compatibility",
+                    "docs",
+                    "other",
+                ],
+                "description": "Issue category used as a GitHub label alongside agent-report.",
+            },
+            "title": {
+                "type": "string",
+                "minLength": 3,
+                "maxLength": 160,
+                "description": "Concise single-line issue title (3-160 chars; no secrets, PII, or raw home paths).",
+            },
+            "description": {
+                "type": "string",
+                "minLength": 10,
+                "maxLength": 4000,
+                "description": "Detailed reproduction steps and expected vs actual behavior (10-4000 chars; no secrets, PII, or raw home paths).",
+            },
+            "toolName": {
+                "type": "string",
+                "maxLength": 80,
+                "description": "Optional FMU tool or CLI subcommand name (e.g. 'cua', 'fmu opencli', 'fmu doctor').",
+            },
+            "version": {
+                "type": "string",
+                "maxLength": 40,
+                "description": "Optional FMU version string (auto-populated from installed version if omitted).",
+            },
+            "redactedDiagnostics": {
+                "type": "string",
+                "maxLength": 2000,
+                "description": "Optional pre-redacted diagnostics (<=2000 chars; auto-populated with sanitized OS/version/doctor info using ~/ if omitted). Never pass raw home paths or secrets.",
+            },
+            "confirmedByUser": {
+                "type": "boolean",
+                "default": False,
+                "description": "False (default) returns a sanitized draft and prefilled GitHub URL without submitting. Set true only after the user explicitly confirms the draft.",
+            },
+        },
+    },
+}
+
+MCP_TOOLS = [MCP_TOOL_SCHEMA, REPORT_ISSUE_TOOL_SCHEMA]

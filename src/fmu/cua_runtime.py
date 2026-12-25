@@ -83,6 +83,21 @@ def _autofill_target_origin(*sources: Any) -> str | None:
     return next(iter(origins), None)
 
 
+def _normalize_fetch_opts(opts: dict[str, Any] | None = None, kwargs: dict[str, Any] | None = None) -> dict[str, Any]:
+    spec = dict(opts or {})
+    if kwargs:
+        spec.update(kwargs)
+    if "json" in spec:
+        json_payload = spec.pop("json")
+        if json_payload is not None and spec.get("body") is None:
+            spec["body"] = json.dumps(json_payload)
+            headers = dict(spec["headers"]) if isinstance(spec.get("headers"), dict) else {}
+            if not any(str(k).lower() == "content-type" for k in headers):
+                headers["Content-Type"] = "application/json"
+            spec["headers"] = headers
+    return spec
+
+
 def estimate_tokens(text: str) -> int:
     """Exact OpenAI o200k_base BPE token count."""
     if not text:
@@ -933,6 +948,9 @@ class TabHandle(_AnnotationActions):
 
     set = fill
 
+    def type(self, target: str, value: str, append: bool = False) -> TabHandle:
+        return self.fill(target, value, append=append)
+
     def select(self, target: str, value: str) -> TabHandle:
         return self._queue_form_steps([{"op": "select", "uid": str(target), "value": str(value)}])
 
@@ -1527,11 +1545,12 @@ class TabHandle(_AnnotationActions):
 
     clear_errors = clearErrors
 
-    def fetch(self, url: str, opts: dict[str, Any] | None = None) -> dict[str, Any]:
+    def fetch(self, url: str, opts: dict[str, Any] | None = None, **kwargs: Any) -> dict[str, Any]:
         """Tier 3 in-page authenticated fetch inheriting Origin/Referer/CSRF/cookies without DOM clicks."""
         self._fresh = False
         self._flush_pending_for_read()
-        return self.runtime.browser.tab_fetch(self.tab_id, str(url), opts, agent=self.agent_id)
+        spec = None if (opts is None and not kwargs) else _normalize_fetch_opts(opts, kwargs)
+        return self.runtime.browser.tab_fetch(self.tab_id, str(url), spec, agent=self.agent_id)
 
     def startCapture(self, opts: dict[str, Any] | None = None) -> dict[str, Any]:
         self._fresh = False
@@ -2669,9 +2688,9 @@ class CuaNamespace:
         ok = self.runtime.browser.delete_macro(name=name, domain=domain)
         return f'# macro deleted name="{name}" ok={str(ok).lower()}'
 
-    def fetch(self, url: str, opts: dict[str, Any] | None = None) -> dict[str, Any]:
+    def fetch(self, url: str, opts: dict[str, Any] | None = None, **kwargs: Any) -> dict[str, Any]:
         """Tier 2 zero-tab authenticated fetch via Chrome's MV3 service worker (0 tabs, full cookies/TLS)."""
-        spec = dict(opts or {})
+        spec = _normalize_fetch_opts(opts, kwargs)
         if spec.get("tier") == "http":
             from fmu.headlessify import execute_http_tier1
 
@@ -3078,15 +3097,20 @@ class CuaNamespace:
 class _ConsoleProxy:
     def __init__(self, sink: list[str]) -> None:
         self._sink = sink
+        self._open_line_idx: int | None = None
 
-    def log(self, *args: Any) -> None:
-        parts = []
-        for a in args:
-            if isinstance(a, (AppHandle, TabHandle)):
-                parts.append(a.flush())
-            else:
-                parts.append(str(a))
-        self._sink.append(" ".join(parts))
+    def log(self, *args: Any, sep: str = " ", end: str = "\n", **_kwargs: Any) -> None:
+        parts = [a.flush() if isinstance(a, (AppHandle, TabHandle)) else str(a) for a in args]
+        sep_str = " " if sep is None else str(sep)
+        end_str = "\n" if end is None else str(end)
+        text = sep_str.join(parts)
+        ends_nl = end_str.endswith("\n")
+        chunk = text + (end_str[:-1] if ends_nl else end_str)
+        if self._open_line_idx is not None and self._open_line_idx == len(self._sink) - 1:
+            self._sink[-1] += chunk
+        else:
+            self._sink.append(chunk)
+        self._open_line_idx = None if ends_nl else len(self._sink) - 1
 
 
 class _JsonProxy:
@@ -3154,6 +3178,12 @@ def _fmu_join(recv: Any, sep: Any = ",") -> str:
 
 def _fmu_destr(val: Any, *keys: str) -> tuple[Any, ...]:
     return tuple(val.get(k) if isinstance(val, dict) else getattr(val, k, None) for k in keys)
+
+
+def _fmu_dir(obj: Any = None) -> list[str]:
+    if obj is None:
+        return []
+    return sorted(a for a in dir(obj) if not a.startswith("_"))
 
 
 class _FmuReplReturn(BaseException):
@@ -3295,6 +3325,7 @@ _REPL_SAFE_BUILTINS: dict[str, Any] = {
     "getattr": getattr,
     "setattr": setattr,
     "delattr": delattr,
+    "dir": _fmu_dir,
     "callable": callable,
     "type": type,
     "BaseException": BaseException,

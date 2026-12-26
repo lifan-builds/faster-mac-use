@@ -915,6 +915,29 @@ class TabHandle(_AnnotationActions):
     move = moveCursor
     hover = moveCursor
 
+    def scroll(
+        self,
+        delta: int | dict[str, int] | None = None,
+        /,
+        dy: int | None = None,
+        *,
+        dx: int | None = None,
+        x: int = 0,
+        y: int = 0,
+    ) -> TabHandle:
+        """Scroll the page by CSS pixels. One positional delta is vertical, two are (dx, dy)."""
+        if isinstance(delta, dict):
+            dx = delta.get("dx", delta.get("x", dx))
+            dy = delta.get("dy", delta.get("y", dy))
+        elif delta is not None:
+            if dy is None:
+                dy = delta
+            else:
+                dx = delta
+        left = int(x if dx is None else dx)
+        top = int(y if dy is None else dy)
+        return self.eval(f"window.scrollBy({left}, {top})")
+
     def _queue_form_steps(self, steps: list[dict[str, Any]]) -> TabHandle:
         # Pin what the caller observed, before a later flush or value read can
         # see another document or a replacement for this logical session.
@@ -4875,6 +4898,7 @@ class FasterMacUseRuntime:
             sess.repl_env["print"] = console.log
             sess.repl_env["console"] = console
             sess.repl_env["JSON"] = _JSON_PROXY
+            sess.repl_env.setdefault("json", json)
             sess.active_outputs = outputs
             sess.defer_handle_init = len(exec_items) > 1
             fresh_before = {

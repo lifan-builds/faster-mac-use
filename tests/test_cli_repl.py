@@ -40,6 +40,12 @@ def test_repl_keeps_object_key_around_nested_comprehension(runtime):
     assert runtime.execute_repl_code(code) == "[0, 1, 2]"
 
 
+def test_repl_prebinds_json_without_overwriting_session_variables(runtime):
+    assert runtime.execute_repl_code('json.dumps({"dy": 320})') == '{"dy": 320}'
+    runtime.execute_repl_code('json = "local"')
+    assert runtime.execute_repl_code("json") == "local"
+
+
 def test_repl_join_preserves_generator_argument(runtime):
     code = 'chunk = [1, 2]; return "&".join(f"post_ids[]={i}" for i in chunk)'
     assert runtime.execute_repl_code(code) == "post_ids[]=1&post_ids[]=2"
@@ -527,6 +533,21 @@ def test_repl_safe_dir_hides_private_attributes(runtime):
 
     assert json.loads(runtime.execute_repl_code("dir(None)")) == []
     assert json.loads(runtime.execute_repl_code("dir()")) == []
+
+
+def test_tab_handle_scroll_batches_relative_deltas_in_repl(runtime):
+    runtime._repl_env["t"] = _make_stub_tab(runtime)
+    with patch.object(runtime.browser, "execute_batch", return_value="# web tab=t1 ok") as batch:
+        out = runtime.execute_repl_code(
+            't.scroll(0, 320).scroll(-40).scroll(12, -30).scroll(dx=7, dy=8)'
+            '.scroll(x=-5, y=9).scroll({"dx": 4, "dy": 6}).scroll(dx=10)'
+        )
+    assert out == "# web tab=t1 ok"
+    batch.assert_called_once()
+    assert batch.call_args.args[0]["steps"] == [
+        {"op": "eval", "code": f"window.scrollBy({dx}, {dy})"}
+        for dx, dy in [(0, 320), (0, -40), (12, -30), (7, 8), (-5, 9), (4, 6), (10, 0)]
+    ]
 
 
 def test_tab_handle_type_delegates_and_chains_in_repl(runtime):

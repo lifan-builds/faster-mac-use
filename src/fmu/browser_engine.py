@@ -5181,6 +5181,7 @@ class BrowserEngine:
 
     def _execute_batch_inner(self, req: dict[str, Any]) -> str:
         t0 = time.perf_counter()
+        request_started = time.monotonic()
         if req.get("reset"):
             self._reset_inner(agent=req.get("agent") or req.get("cursor"))
             return "# fmu-web state reset"
@@ -5437,6 +5438,13 @@ class BrowserEngine:
             normalize_step_dict(s) if isinstance(s, dict) else s
             for s in (req.get("steps") or [])
         ]
+        for step in steps:
+            if _required_wait(step):
+                requested_deadline = step.pop("_requiredWaitDeadline", None)
+                timeout_ms = int(step.get("timeoutMs", 5000))
+                deadline = float(requested_deadline) if requested_deadline is not None else request_started + timeout_ms / 1000.0
+                remaining_ms = max(0, int(round((deadline - time.monotonic()) * 1000.0)))
+                step["timeoutMs"] = min(timeout_ms, remaining_ms)
         for step in steps:
             if str(step.get("op") or step.get("action")).strip().lower() == "upload" or "files" in step:
                 files = upload_paths(step)

@@ -1336,6 +1336,7 @@ run().catch(e => { console.error(e); process.exit(1); });
 
     def test_evict_dead_browser_reaps_surviving_headless_tree_and_launch_failure(self) -> None:
         from fmu.browser_engine import _live_matching_pids, _snapshot_pid_tree
+        from fmu.sessions import proc_info
 
         def _spawn_tree() -> tuple[subprocess.Popen[str], int]:
             proc = subprocess.Popen(
@@ -1370,14 +1371,16 @@ run().catch(e => { console.error(e); process.exit(1); });
             driver, child_pid = _spawn_tree()
             procs.append(driver)
             child_pids.append(child_pid)
-            snap = _snapshot_pid_tree(driver.pid, include_descendants=True)
+            driver_info = proc_info(driver.pid)
+            assert driver_info is not None
+            snap = _snapshot_pid_tree(driver.pid, include_descendants=True, expected_start=driver_info.start)
             self.assertIn(driver.pid, snap)
             self.assertIn(child_pid, snap)
 
             eng._raw_browser = _FakePlaywrightBrowser()
             eng._pw = _FailingStopPw(driver)
             eng._pw_driver_pid = driver.pid
-            eng._pw_driver_start = snap[driver.pid]
+            eng._pw_driver_start = driver_info.start
             eng._is_cdp_chrome = False
             eng._evict_dead_browser()
             driver.wait(timeout=3.0)
@@ -1387,22 +1390,32 @@ run().catch(e => { console.error(e); process.exit(1); });
             cdp_driver, ext_child_pid = _spawn_tree()
             procs.append(cdp_driver)
             child_pids.append(ext_child_pid)
-            ext_snap = _snapshot_pid_tree(ext_child_pid, include_descendants=False)
+            cdp_info = proc_info(cdp_driver.pid)
+            ext_info = proc_info(ext_child_pid)
+            assert cdp_info is not None and ext_info is not None
+            ext_snap = _snapshot_pid_tree(ext_child_pid, include_descendants=False, expected_start=ext_info.start)
             eng._raw_browser = _FakePlaywrightBrowser()
             eng._pw = _FailingStopPw(cdp_driver)
             eng._pw_driver_pid = cdp_driver.pid
-            eng._pw_driver_start = _snapshot_pid_tree(cdp_driver.pid, include_descendants=False)[cdp_driver.pid]
+            eng._pw_driver_start = cdp_info.start
             eng._is_cdp_chrome = True
             eng._evict_dead_browser()
             cdp_driver.wait(timeout=3.0)
-            self.assertEqual(_live_matching_pids(_snapshot_pid_tree(cdp_driver.pid, include_descendants=False)), [])
+            self.assertEqual(
+                _live_matching_pids(
+                    _snapshot_pid_tree(cdp_driver.pid, include_descendants=False, expected_start=cdp_info.start)
+                ),
+                [],
+            )
             self.assertEqual(_live_matching_pids(ext_snap), [ext_child_pid])
 
             # 3. Launch failure cleans up started Playwright driver instead of leaking it.
             leak_driver, leak_child_pid = _spawn_tree()
             procs.append(leak_driver)
             child_pids.append(leak_child_pid)
-            leak_snap = _snapshot_pid_tree(leak_driver.pid, include_descendants=True)
+            leak_info = proc_info(leak_driver.pid)
+            assert leak_info is not None
+            leak_snap = _snapshot_pid_tree(leak_driver.pid, include_descendants=True, expected_start=leak_info.start)
 
             class _FailingLaunchPw(_FailingStopPw):
                 def __init__(self, proc: subprocess.Popen[str]) -> None:
@@ -1438,6 +1451,7 @@ run().catch(e => { console.error(e); process.exit(1); });
     def test_shutdown_force_kills_tracked_tree_when_worker_wedged(self) -> None:
         import threading
         from fmu.browser_engine import BrowserEngine, _live_matching_pids, _snapshot_pid_tree
+        from fmu.sessions import proc_info
 
         eng = BrowserEngine()
         started = threading.Event()
@@ -1465,11 +1479,13 @@ run().catch(e => { console.error(e); process.exit(1); });
         try:
             assert proc.stdout is not None
             child_pid = int(proc.stdout.readline().strip())
-            snap = _snapshot_pid_tree(proc.pid, include_descendants=True)
+            driver_info = proc_info(proc.pid)
+            assert driver_info is not None
+            snap = _snapshot_pid_tree(proc.pid, include_descendants=True, expected_start=driver_info.start)
             self.assertIn(child_pid, snap)
 
             eng._pw_driver_pid = proc.pid
-            eng._pw_driver_start = snap[proc.pid]
+            eng._pw_driver_start = driver_info.start
             eng._is_cdp_chrome = False
             eng._ext_bridge_inst = _StubBridge()  # type: ignore[assignment]
 
@@ -1506,7 +1522,8 @@ run().catch(e => { console.error(e); process.exit(1); });
     def test_daemon_shutdown_and_sigterm_reap_real_headless_playwright_tree(self) -> None:
         import signal as _sig
         import socket as _sock
-        from fmu.browser_engine import _live_matching_pids, _snapshot_pid_tree
+        from fmu.browser_engine import _live_tracked_pids, _snapshot_pid_tree
+        from fmu.sessions import proc_info
 
         def _send_sock(sock_path: str, payload: dict[str, Any], timeout: float = 20.0) -> str:
             with _sock.socket(_sock.AF_UNIX, _sock.SOCK_STREAM) as s:
@@ -1559,7 +1576,9 @@ run().catch(e => { console.error(e); process.exit(1); });
                     )
                     self.assertIn("about:blank", out)
 
-                    tree = _snapshot_pid_tree(proc.pid, include_descendants=True)
+                    proc_info_entry = proc_info(proc.pid)
+                    assert proc_info_entry is not None
+                    tree = _snapshot_pid_tree(proc.pid, include_descendants=True, expected_start=proc_info_entry.start)
                     descendants = {pid: st for pid, st in tree.items() if pid != proc.pid}
                     self.assertGreater(len(descendants), 0, "expected Playwright/Chromium child processes")
 
@@ -1567,18 +1586,18 @@ run().catch(e => { console.error(e); process.exit(1); });
                         reply = _send_sock(sock_path, {"shutdown_daemon": True, "force": True})
                         self.assertEqual(reply, "# fmu daemon stopped")
                         # Playwright/Chromium children must already be dead when shutdown_daemon replies.
-                        self.assertEqual(_live_matching_pids(descendants), [])
+                        self.assertEqual(_live_tracked_pids(descendants, list(descendants)), [])
                     else:
                         proc.send_signal(_sig.SIGTERM)
 
                     self.assertEqual(proc.wait(timeout=10.0), 0)
-                    self.assertEqual(_live_matching_pids(descendants), [])
+                    self.assertEqual(_live_tracked_pids(descendants, list(descendants)), [])
                     self.assertFalse(Path(sock_path).exists())
                 finally:
                     if proc.poll() is None:
                         proc.kill()
                         proc.wait(timeout=3.0)
-                    for pid in _live_matching_pids(descendants):
+                    for pid in _live_tracked_pids(descendants, list(descendants)):
                         try:
                             os.kill(pid, _sig.SIGKILL)
                         except OSError:
@@ -1714,6 +1733,183 @@ run().catch(e => { console.error(e); process.exit(1); });
                     reply = b"".join(chunks).decode("utf-8", errors="replace").strip()
                 self.assertTrue(reply.startswith("Error:"), f"expected Error reply, got {reply!r}")
                 srv_thread.join(timeout=5.0)
+
+    def test_snapshot_pid_tree_skips_when_expected_start_missing(self) -> None:
+        from unittest.mock import patch
+        from fmu.browser_engine import BrowserEngine, _snapshot_pid_tree
+        from fmu.sessions import ProcInfo
+
+        fake_info = ProcInfo(pid=99999, ppid=1, name="node", start=1234)
+        with patch("fmu.browser_engine.proc_info", return_value=fake_info):
+            self.assertEqual(
+                _snapshot_pid_tree(99999, include_descendants=True, expected_start=None),
+                {},
+            )
+
+        eng = BrowserEngine()
+        self.addCleanup(eng.shutdown)
+        eng._pw_driver_pid = 99999
+        eng._pw_driver_start = None
+        terminated: list[dict[int, int]] = []
+        with patch("fmu.browser_engine.proc_info", return_value=fake_info), patch(
+            "fmu.browser_engine._terminate_pid_snapshot",
+            side_effect=lambda snap, **_kw: terminated.append(snap),
+        ):
+            eng._force_kill_pw_tree()
+            eng._evict_dead_browser()
+        self.assertEqual(terminated, [{}])
+
+    def test_snapshot_pid_tree_rejects_reparented_descendant(self) -> None:
+        from unittest.mock import patch
+        from fmu.browser_engine import _snapshot_pid_tree
+        from fmu.sessions import ProcInfo
+
+        infos = {
+            30000: ProcInfo(pid=30000, ppid=1, name="node", start=100),
+            40000: ProcInfo(pid=40000, ppid=1, name="other", start=999),
+            50000: ProcInfo(pid=50000, ppid=30000, name="chrome", start=200),
+        }
+        ps_out = "30000 1\n40000 30000\n50000 30000\n"
+        with (
+            patch("fmu.browser_engine.proc_info", side_effect=lambda pid: infos.get(pid)),
+            patch("fmu.browser_engine.subprocess.check_output", return_value=ps_out),
+        ):
+            snap = _snapshot_pid_tree(30000, include_descendants=True, expected_start=100)
+        self.assertEqual(snap, {30000: 100, 50000: 200})
+
+    def test_terminate_pid_snapshot_waits_after_sigkill_and_reports_survivors(self) -> None:
+        import io
+        import signal
+        from contextlib import redirect_stderr
+        from unittest.mock import patch
+        from fmu.browser_engine import _terminate_pid_snapshot
+        from fmu.sessions import ProcInfo
+
+        # Tracked process stays alive after SIGKILL -> returned and warned.
+        kills: list[tuple[int, int]] = []
+        stderr_buf = io.StringIO()
+        with (
+            patch("fmu.browser_engine.proc_info", return_value=ProcInfo(pid=42424, ppid=1, start=100, name="node")),
+            patch("fmu.browser_engine.os.kill", side_effect=lambda pid, sig: kills.append((pid, sig))),
+            redirect_stderr(stderr_buf),
+        ):
+            survivors = _terminate_pid_snapshot({42424: 100}, grace_s=0.0, kill_grace_s=0.06)
+        self.assertEqual(kills, [(42424, signal.SIGTERM), (42424, signal.SIGKILL)])
+        self.assertEqual(survivors, [42424])
+        self.assertIn("42424", stderr_buf.getvalue())
+
+        # Reparented descendant survives parent exit -> still waited on, SIGKILLed, and reported.
+        reparented_kills: list[tuple[int, int]] = []
+        reparented_stderr = io.StringIO()
+        parent_alive = True
+
+        def fake_proc_info(pid: int) -> ProcInfo | None:
+            if pid == 30000:
+                return ProcInfo(pid=30000, ppid=1, start=100, name="node") if parent_alive else None
+            if pid == 50000:
+                return ProcInfo(pid=50000, ppid=30000 if parent_alive else 1, start=200, name="chrome")
+            return None
+
+        def fake_kill(pid: int, sig: int) -> None:
+            nonlocal parent_alive
+            reparented_kills.append((pid, sig))
+            if pid == 30000 and sig == signal.SIGTERM:
+                parent_alive = False
+
+        with (
+            patch("fmu.browser_engine.proc_info", side_effect=fake_proc_info),
+            patch("fmu.browser_engine.os.kill", side_effect=fake_kill),
+            redirect_stderr(reparented_stderr),
+        ):
+            reparented_survivors = _terminate_pid_snapshot(
+                {30000: 100, 50000: 200},
+                grace_s=0.0,
+                kill_grace_s=0.06,
+            )
+        self.assertEqual(
+            reparented_kills,
+            [(50000, signal.SIGTERM), (30000, signal.SIGTERM), (50000, signal.SIGKILL)],
+        )
+        self.assertEqual(reparented_survivors, [50000])
+        self.assertIn("50000", reparented_stderr.getvalue())
+
+        # Reparented PID whose start time changed (PID reuse) -> NOT SIGKILLed or reported.
+        reused_kills: list[tuple[int, int]] = []
+        reused_stderr = io.StringIO()
+        reused_phase = {"reused": False}
+
+        def fake_reused_proc_info(pid: int) -> ProcInfo | None:
+            if pid == 30000:
+                return None if reused_phase["reused"] else ProcInfo(pid=30000, ppid=1, start=100, name="node")
+            if pid == 50000:
+                return (
+                    ProcInfo(pid=50000, ppid=1, start=999, name="other")
+                    if reused_phase["reused"]
+                    else ProcInfo(pid=50000, ppid=30000, start=200, name="chrome")
+                )
+            return None
+
+        def fake_reused_kill(pid: int, sig: int) -> None:
+            reused_kills.append((pid, sig))
+            if pid == 30000 and sig == signal.SIGTERM:
+                reused_phase["reused"] = True
+
+        with (
+            patch("fmu.browser_engine.proc_info", side_effect=fake_reused_proc_info),
+            patch("fmu.browser_engine.os.kill", side_effect=fake_reused_kill),
+            redirect_stderr(reused_stderr),
+        ):
+            reused_survivors = _terminate_pid_snapshot(
+                {30000: 100, 50000: 200},
+                grace_s=0.0,
+                kill_grace_s=0.06,
+            )
+        self.assertEqual(reused_kills, [(50000, signal.SIGTERM), (30000, signal.SIGTERM)])
+        self.assertEqual(reused_survivors, [])
+        self.assertEqual(reused_stderr.getvalue(), "")
+
+        # Parent already exited before _terminate_pid_snapshot begins -> reparented
+        # child with matching start time is still signaled and reported.
+        already_dead_kills: list[tuple[int, int]] = []
+        already_dead_stderr = io.StringIO()
+
+        def fake_already_dead_proc_info(pid: int) -> ProcInfo | None:
+            if pid == 50000:
+                return ProcInfo(pid=50000, ppid=1, start=200, name="chrome")
+            return None
+
+        with (
+            patch("fmu.browser_engine.proc_info", side_effect=fake_already_dead_proc_info),
+            patch("fmu.browser_engine.os.kill", side_effect=lambda pid, sig: already_dead_kills.append((pid, sig))),
+            redirect_stderr(already_dead_stderr),
+        ):
+            already_dead_survivors = _terminate_pid_snapshot(
+                {30000: 100, 50000: 200},
+                grace_s=0.0,
+                kill_grace_s=0.06,
+            )
+        self.assertEqual(already_dead_kills, [(50000, signal.SIGTERM), (50000, signal.SIGKILL)])
+        self.assertEqual(already_dead_survivors, [50000])
+        self.assertIn("50000", already_dead_stderr.getvalue())
+
+    def test_close_warm_site_tabs_bounds_blocking_liveness_check(self) -> None:
+        import threading
+        from fmu.cua_runtime import FasterMacUseRuntime
+
+        rt = FasterMacUseRuntime()
+        block_ev = threading.Event()
+        rt.browser._tabs["warm-1"] = object()
+        rt.browser._is_session_alive = lambda _sess: (block_ev.wait(timeout=5.0), False)[1]  # type: ignore[method-assign]
+        rt._site_warm_tabs["example.com"] = (object(), 0.0)
+        try:
+            t0 = time.monotonic()
+            rt._close_warm_site_tabs(max_age=None, timeout_s=0.1)
+            elapsed = time.monotonic() - t0
+            self.assertLess(elapsed, 1.0)
+        finally:
+            block_ev.set()
+            rt.browser.shutdown(timeout_s=1.0)
+            rt._pool.shutdown(wait=False, cancel_futures=True)
 
 
 if __name__ == "__main__":

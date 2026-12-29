@@ -15,6 +15,7 @@ import queue
 import re
 import signal
 import subprocess
+import sys
 import threading
 import time
 from urllib.parse import urlparse
@@ -157,10 +158,12 @@ def _snapshot_pid_tree(
 ) -> dict[int, int]:
     if not isinstance(root_pid, int) or root_pid <= 0 or root_pid == os.getpid():
         return {}
+    if expected_start is None:
+        return {}
     root_info = proc_info(root_pid)
     if root_info is None:
         return {}
-    if expected_start is not None and root_info.start != expected_start:
+    if root_info.start != expected_start:
         return {}
     snapshot: dict[int, int] = {root_pid: root_info.start}
     if not include_descendants:
@@ -188,8 +191,8 @@ def _snapshot_pid_tree(
     seen = {root_pid, os.getpid()}
     while frontier:
         parent = frontier.pop(0)
-        parent_info = proc_info(parent)
-        if parent_info is None or parent_info.start != snapshot[parent]:
+        parent_expected_start = snapshot.get(parent)
+        if parent_expected_start is None:
             continue
         for child in children.get(parent, ()):
             if child in seen:
@@ -197,6 +200,9 @@ def _snapshot_pid_tree(
             info = proc_info(child)
             if info is None or info.ppid != parent:
                 continue
+            parent_info = proc_info(parent)
+            if parent_info is None or parent_info.start != parent_expected_start:
+                break
             seen.add(child)
             snapshot[child] = info.start
             frontier.append(child)
@@ -231,26 +237,60 @@ def _live_matching_pids(snapshot: dict[int, int]) -> list[int]:
     return live
 
 
-def _terminate_pid_snapshot(snapshot: dict[int, int], *, grace_s: float = 0.8) -> None:
-    live = _live_matching_pids(snapshot)
-    if not live:
-        return
-    for pid in reversed(live):
+def _live_tracked_pids(snapshot: dict[int, int], tracked: list[int]) -> list[int]:
+    if not snapshot or not tracked:
+        return []
+    self_pid = os.getpid()
+    live: list[int] = []
+    for pid in tracked:
+        if pid == self_pid:
+            continue
+        expected_start = snapshot.get(pid)
+        if expected_start is None:
+            continue
+        info = proc_info(pid)
+        if info is not None and info.start == expected_start:
+            live.append(pid)
+    return live
+
+
+def _terminate_pid_snapshot(
+    snapshot: dict[int, int],
+    *,
+    grace_s: float = 0.8,
+    kill_grace_s: float = 0.5,
+) -> list[int]:
+    tracked = _live_tracked_pids(snapshot, list(snapshot))
+    if not tracked:
+        return []
+    for pid in reversed(tracked):
         try:
             os.kill(pid, signal.SIGTERM)
         except OSError:
             pass
     deadline = time.monotonic() + max(0.0, float(grace_s))
     while time.monotonic() < deadline:
-        live = _live_matching_pids(snapshot)
+        live = _live_tracked_pids(snapshot, tracked)
         if not live:
-            return
+            return []
         time.sleep(0.05)
-    for pid in reversed(_live_matching_pids(snapshot)):
+    kill_targets = _live_tracked_pids(snapshot, tracked)
+    for pid in reversed(kill_targets):
         try:
             os.kill(pid, signal.SIGKILL)
         except OSError:
             pass
+    kill_deadline = time.monotonic() + max(0.0, float(kill_grace_s))
+    survivors = _live_tracked_pids(snapshot, tracked)
+    while survivors and time.monotonic() < kill_deadline:
+        time.sleep(0.05)
+        survivors = _live_tracked_pids(snapshot, tracked)
+    if survivors:
+        print(
+            f"# fmu warning: process(es) still alive after SIGKILL: {survivors}",
+            file=sys.stderr,
+        )
+    return survivors
 
 
 def _batch_target(req: dict[str, Any]) -> tuple[str, str]:

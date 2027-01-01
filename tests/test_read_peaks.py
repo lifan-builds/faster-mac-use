@@ -91,6 +91,12 @@ def test_replaced_queued_page_never_rebinds(runtime):
     b._tabs.clear()
 
 
+def test_cpu_sampler_never_passes_proxy_pids_to_libproc():
+    with patch.object(peaks, "_libproc") as libproc:
+        assert peaks._tree(Mock(), 1) == {}
+        libproc.proc_pidinfo.assert_not_called()
+
+
 def test_anonymous_windows_match_only_same_process_and_expire(monkeypatch):
     clock = Mock(return_value=100.0)
     monkeypatch.setattr(peaks, "time", SimpleNamespace(monotonic=clock, process_time=lambda: 1, time_ns=lambda: 100_000_000_000))

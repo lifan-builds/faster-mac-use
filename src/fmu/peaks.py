@@ -25,7 +25,9 @@ _TICK_MS = _timebase[0] / _timebase[1] / 1_000_000
 def _tree(driver, birth):
     """Read process birth and CPU ticks via Darwin PROC_PIDTASKALLINFO."""
     clocks = {}
-    if not driver or not birth:
+    # ctypes recursively resolves _as_parameter_ on non-integers. A proxy
+    # (including the mocked daemon) must never reach libproc as a PID.
+    if type(driver) is not int or driver <= 0 or not birth:
         return clocks
     info = ctypes.create_string_buffer(232)
     children = (ctypes.c_int * 64)()

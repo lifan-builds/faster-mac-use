@@ -9,7 +9,7 @@ hash routes (`#/items/{id}`).
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, unquote, urlparse
@@ -209,9 +209,10 @@ class UrlMatch:
     args: dict[str, str]
     template: str
     score: int
+    adapter: dict[str, Any] | None = field(default=None, repr=False, compare=False)
 
 
-def _action_url_templates(action_spec: dict[str, Any]) -> list[str]:
+def _trigger_url_templates(action_spec: dict[str, Any]) -> list[str]:
     templates: list[str] = []
     trigger = action_spec.get("trigger")
     if isinstance(trigger, dict):
@@ -222,6 +223,11 @@ def _action_url_templates(action_spec: dict[str, Any]) -> list[str]:
             templates.extend(str(item).strip() for item in t_url if isinstance(item, str) and item.strip())
     elif isinstance(trigger, str) and trigger.startswith(("http://", "https://")):
         templates.append(trigger.strip())
+    return list(dict.fromkeys(templates))
+
+
+def _action_url_templates(action_spec: dict[str, Any]) -> list[str]:
+    templates = _trigger_url_templates(action_spec)
 
     req = action_spec.get("request")
     if isinstance(req, dict) and isinstance(req.get("url"), str):
@@ -281,6 +287,7 @@ def match_url(
                     args=extracted,
                     template=raw_tpl,
                     score=weight * 10 - len(extracted),
+                    adapter=adapter,
                 )
                 if best_for_action is None or cand.score > best_for_action.score:
                     best_for_action = cand
@@ -303,11 +310,13 @@ def match_zero_tab_read(url: str, adapters: list[dict[str, Any]]) -> UrlMatch | 
     target_q = parse_qsl(target.query, keep_blank_values=True)
     target_q_keys = {k for k, _ in target_q}
     has_dup_query = len(target_q) != len(target_q_keys)
-    by_site = {ad["site"]: ad for ad in adapters if ad.get("site") and ad.get("domain")}
-    for hit in match_url(url, list(by_site.values())):
-        if not hit.action or hit.action == "auto":
+    valid_adapters = [ad for ad in adapters if isinstance(ad, dict) and ad.get("site") and ad.get("domain")]
+    for hit in match_url(url, valid_adapters):
+        if not hit.action or hit.action == "auto" or not isinstance(hit.adapter, dict):
             continue
-        spec = by_site[hit.site]["actions"][hit.action]
+        spec = (hit.adapter.get("actions") or {}).get(hit.action)
+        if not isinstance(spec, dict):
+            continue
         request = spec.get("request")
         if not isinstance(request, dict) or not request.get("url"):
             continue
@@ -345,6 +354,12 @@ def match_zero_tab_read(url: str, adapters: list[dict[str, Any]]) -> UrlMatch | 
         # Decline if the executor left any template placeholder unresolved (e.g. single-brace {page}).
         if LiteralHolePattern.compile(unquote(req_url)).holes:
             continue
+        # For direct request matches (not explicit trigger mappings), reject extra/defaulted
+        # query pairs that were not present on the target URL.
+        if hit.template not in _trigger_url_templates(spec):
+            req_q = parse_qsl(urlparse(req_url).query, keep_blank_values=True)
+            if sorted(req_q) != sorted(target_q):
+                continue
         if _classify_side_effect(method, body) != "read":
             continue
         return hit

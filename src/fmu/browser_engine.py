@@ -5100,7 +5100,7 @@ class BrowserEngine:
             return None, None
         try:
             result = run_site_action(
-                hit.site, hit.action, hit.args, bg_fetch_fn=self.bg_fetch, exact_action=True,
+                hit.site, hit.action, hit.args, bg_fetch_fn=self.bg_fetch, exact_action=True, adapter=hit.adapter,
             )
         except ValueError:
             diag = json.dumps(

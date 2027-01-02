@@ -470,6 +470,118 @@ def test_rendered_json_scalar_overflow_caches_typed_python_scalars(tmp_path, mon
         assert type(loaded) is type(expected) and loaded == expected
 
 
+def test_slug_collision_dispatches_exact_matched_adapter(tmp_path, monkeypatch):
+    # Invariant 1: shop.test and www.shop.test both resolve to site slug shop-test;
+    # dispatch must execute the exact validated adapter without reloading by slug.
+    monkeypatch.setenv("FMU_SITES_DIR", str(tmp_path))
+    file_adapter = {
+        "site": "shop-test",
+        "domain": "shop.test",
+        "actions": {
+            "item": {
+                "side_effect": "read",
+                "tier": "http",
+                "args": {"id": {"required": True}, "out_dir": {"default": str(tmp_path)}},
+                "request": {"method": "GET", "url": "https://shop.test/items/{{id}}"},
+                "response": {"format": "file"},
+            }
+        },
+    }
+    www_adapter = {
+        "site": "shop-test",
+        "domain": "www.shop.test",
+        "actions": {
+            "item": {
+                "side_effect": "read",
+                "tier": "http",
+                "args": {"id": {"required": True}},
+                "request": {"method": "GET", "url": "https://www.shop.test/items/{{id}}"},
+            }
+        },
+    }
+    # Write shop.test.json (loaded first by load_adapter("shop-test")) and www.shop.test.json.
+    (tmp_path / "shop.test.json").write_text(json.dumps(file_adapter))
+    (tmp_path / "www.shop.test.json").write_text(json.dumps(www_adapter))
+    dl_mock = Mock(side_effect=AssertionError("file downloader must not be called"))
+    monkeypatch.setattr("fmu.site_media.download_file_tier1", dl_mock)
+    fetch = Mock(return_value={"status": 200, "json": {"host": "www"}})
+    monkeypatch.setattr(headlessify, "execute_http_tier1", fetch)
+    monkeypatch.setattr(headlessify, "_enforce_rate_limit", Mock())
+
+    engine = BrowserEngine()
+    try:
+        res = json.loads(engine.execute_batch({"url": "https://www.shop.test/items/7", "ephemeral": True}))
+        assert res["tabsOpened"] == 0 and res["data"] == {"host": "www"}
+        assert fetch.call_args.args[0] == "https://www.shop.test/items/7"
+        dl_mock.assert_not_called()
+    finally:
+        engine.shutdown()
+
+
+def test_graphql_post_read_requires_explicit_query_keyword_and_valid_selection():
+    # Invariant 2: JSON strings like {"active":true} and bare shorthand { ... } are never read.
+    assert headlessify._classify_side_effect("POST", {"query": '{"active":true}'}) == "write"
+    assert headlessify._classify_side_effect("POST", {"query": "{ items { id } }"}) == "write"
+    assert headlessify._classify_side_effect("POST", {"query": 'query { "active": true }'}) == "write"
+    assert headlessify._classify_side_effect("POST", {"query": "query { items { id } }"}) == "read"
+    assert headlessify._classify_side_effect("POST", {"query": "query Browse { items { id } }"}) == "read"
+
+    trace = [{
+        "url": "https://shop.test/api/saved-searches",
+        "method": "POST",
+        "status": 200,
+        "content_type": "application/json",
+        "request_body": {"query": '{"active":true}'},
+        "response_body": json.dumps({"id": 1}),
+    }]
+    adapters = headlessify.synthesize_actions_from_trace(trace)
+    assert all(spec["side_effect"] == "write" for spec in adapters["shop.test"]["actions"].values())
+
+
+def test_direct_request_match_rejects_defaulted_query_params_but_preserves_explicit_triggers():
+    # Invariant 3: learned /search?q=books and /list?page=5 must not replay on bare /search or /list.
+    trace = [
+        {
+            "url": "https://shop.test/search?q=books",
+            "method": "GET",
+            "status": 200,
+            "content_type": "application/json",
+            "response_body": json.dumps({"items": [{"id": 1}]}),
+        },
+        {
+            "url": "https://shop.test/list?page=5",
+            "method": "GET",
+            "status": 200,
+            "content_type": "application/json",
+            "response_body": json.dumps({"items": [{"id": 2}]}),
+        },
+    ]
+    adapters = list(headlessify.synthesize_actions_from_trace(trace).values())
+    assert match_zero_tab_read("https://shop.test/search", adapters) is None
+    assert match_zero_tab_read("https://shop.test/list", adapters) is None
+
+    search_hit = match_zero_tab_read("https://shop.test/search?q=pens", adapters)
+    assert search_hit is not None and search_hit.args == {"q": "pens"}
+    list_hit = match_zero_tab_read("https://shop.test/list?page=2", adapters)
+    assert list_hit is not None and list_hit.args == {"page": "2"}
+
+    # Explicit trigger mapping may still add its own API query params.
+    trigger_adapter = {
+        "site": "shop",
+        "domain": "shop.test",
+        "actions": {
+            "item": {
+                "trigger": {"url": "https://shop.test/items/{id}"},
+                "side_effect": "read",
+                "tier": "http",
+                "args": {"id": {"required": True}},
+                "request": {"method": "GET", "url": "https://api.shop.test/items/{{id}}", "query": {"format": "json"}},
+            }
+        },
+    }
+    assert match_zero_tab_read("https://shop.test/items/45", [trigger_adapter]) is not None
+
+
 def test_waitfor_js_does_not_steal_following_eval_maxchars_and_json_stringify_stays_string(tmp_path, monkeypatch):
     # Bug 4: waitFor(js=42) followed by eval(maxChars=0) keeps maxChars=0 on the eval step,
     # and JSON.stringify(...) string output stays type="string" rather than being decoded as a dict.

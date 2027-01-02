@@ -991,6 +991,9 @@ def _graphql_operations(doc: str) -> list[tuple[str, str | None]] | None:
                 i += 1
             continue
         if ch == '"':
+            # String literals in GraphQL selection sets only occur inside argument parens.
+            if brace_depth > 0 and paren_depth == 0 and in_op_selection:
+                return None
             if doc[i : i + 3] == '"""':
                 i += 3
                 while i < n:
@@ -1028,9 +1031,8 @@ def _graphql_operations(doc: str) -> list[tuple[str, str | None]] | None:
                     in_fragment = False
                     in_op_selection = False
                 else:
-                    ops.append(("query", None))
-                    in_op_selection = True
-                    selection_has_token = False
+                    # Require an explicit GraphQL operation keyword; reject bare `{ ... }` shorthand.
+                    return None
             brace_depth += 1
             i += 1
             continue
@@ -2269,9 +2271,12 @@ def run_site_action(
     threshold: str = "",
     out_dir: Path | str | None = None,
     exact_action: bool = False,
+    adapter: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     eff_max_chars = (0 if raw else 16000) if max_chars is None else int(max_chars)
-    if adapter_path:
+    if adapter is not None:
+        pass
+    elif adapter_path:
         ap = Path(adapter_path).expanduser()
         if not ap.is_file():
             return {"ok": False, "error": f"Site adapter file not found: {ap}"}

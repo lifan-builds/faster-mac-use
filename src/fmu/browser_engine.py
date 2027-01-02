@@ -3696,6 +3696,34 @@ class BrowserEngine:
     ) -> tuple[bool, Any]:
         return eval_step_via_cdp(sess, raw_code, macro_document)
 
+    @staticmethod
+    def _py_js_type(val: Any) -> str:
+        if val is None:
+            return "null"
+        if isinstance(val, bool):
+            return "boolean"
+        if isinstance(val, str):
+            return "string"
+        if isinstance(val, list):
+            return "array"
+        if isinstance(val, dict):
+            return "object"
+        return "number"
+
+    @staticmethod
+    def _aligned_eval_meta(res: dict[str, Any], *, step_offset: int = 0) -> list[dict[str, Any]]:
+        outs = res.get("evalOutputs") or []
+        raw_meta = res.get("evalOutputMeta") if isinstance(res.get("evalOutputMeta"), list) else []
+        aligned: list[dict[str, Any]] = []
+        for idx in range(len(outs)):
+            m = raw_meta[idx] if idx < len(raw_meta) and isinstance(raw_meta[idx], dict) else {}
+            s_idx = m.get("stepIndex")
+            aligned.append({
+                "stepIndex": (s_idx + step_offset) if isinstance(s_idx, int) else None,
+                "jsType": m.get("jsType"),
+            })
+        return aligned
+
     def _handle_eval_escalations(
         self,
         sess: BrowserTabSession,
@@ -3713,6 +3741,7 @@ class BrowserEngine:
         if not isinstance(escs, list) or not escs:
             return
         eval_outs = list(res.get("evalOutputs") or [])
+        eval_meta = self._aligned_eval_meta(res)
         raw_vals = list(res.get("rawEvalValues") or [])
         errs = list(res.get("errors") or [])
         ran_any = False
@@ -3733,6 +3762,11 @@ class BrowserEngine:
                     has_val, val = self._eval_step_via_cdp(sess, str(esc.get("code") or ""), esc.get("macroDocument"))
                     if has_val:
                         eval_outs.append(val if isinstance(val, str) else json.dumps(val, ensure_ascii=False))
+                        step_no = esc.get("step")
+                        eval_meta.append({
+                            "stepIndex": (int(step_no) - 1) if isinstance(step_no, int) else None,
+                            "jsType": self._py_js_type(val),
+                        })
                     raw_vals.append(val if has_val else None)
                 except _RPC_OR_IO_ERRORS as exc:
                     if esc.get("guarded") or esc.get("macroDocument"):
@@ -3786,6 +3820,11 @@ class BrowserEngine:
                 if matched:
                     if is_change or not isinstance(matched_val, bool):
                         eval_outs.append(matched_str)
+                        step_no = esc.get("step")
+                        eval_meta.append({
+                            "stepIndex": (int(step_no) - 1) if isinstance(step_no, int) else None,
+                            "jsType": self._py_js_type(matched_val),
+                        })
                         raw_vals.append(matched_val)
                 elif not esc.get("optional"):
                     step_no = esc.get("step", 1)
@@ -3794,6 +3833,7 @@ class BrowserEngine:
         if not ran_any:
             return
         res["evalOutputs"] = eval_outs
+        res["evalOutputMeta"] = eval_meta
         res["rawEvalValues"] = raw_vals
         res["errors"] = errs
         if not skip_snapshot:
@@ -4386,7 +4426,10 @@ class BrowserEngine:
                     res["didNavigate"] = True
                 if acc is not None:
                     res["errors"] = list(acc.get("errors") or []) + list(res.get("errors") or [])
+                    acc_meta = self._aligned_eval_meta(acc)
+                    res_meta = self._aligned_eval_meta(res)
                     res["evalOutputs"] = list(acc.get("evalOutputs") or []) + list(res.get("evalOutputs") or [])
+                    res["evalOutputMeta"] = acc_meta + res_meta
                     res["rawEvalValues"] = list(acc.get("rawEvalValues") or []) + list(res.get("rawEvalValues") or [])
                     res["escalations"] = list(acc.get("escalations") or []) + list(res.get("escalations") or [])
                     if isinstance(res.get("timings"), dict) and isinstance(acc.get("timings"), dict):
@@ -4398,8 +4441,10 @@ class BrowserEngine:
                     return res
                 rem_steps, report_line = cont
                 acc = res
+                acc_meta = self._aligned_eval_meta(acc)
                 acc.setdefault("evalOutputs", [])
                 acc["evalOutputs"] = list(acc.get("evalOutputs") or []) + [report_line]
+                acc["evalOutputMeta"] = acc_meta + [{"stepIndex": None, "jsType": "string"}]
                 step_offset += int(res.get("nextStepIndex") or 0)
                 cur_payload = dict(cur_payload)
                 cur_payload["steps"] = rem_steps
@@ -4414,6 +4459,7 @@ class BrowserEngine:
         did_navigate = False
         acc_errors: list[Any] = []
         acc_evals: list[Any] = []
+        acc_eval_meta: list[dict[str, Any]] = []
         acc_raw_vals: list[Any] = []
         acc_escalations: list[Any] = []
         acc_exec_ms = 0.0
@@ -4467,6 +4513,7 @@ class BrowserEngine:
                         "title": sess.last_title,
                         "errors": acc_errors,
                         "evalOutputs": acc_evals,
+                        "evalOutputMeta": acc_eval_meta,
                         "rawEvalValues": acc_raw_vals,
                         "escalations": acc_escalations,
                         "cursor": last_cursor,
@@ -4478,6 +4525,7 @@ class BrowserEngine:
 
             acc_errors.extend(res.get("errors") or [])
             acc_evals.extend(res.get("evalOutputs") or [])
+            acc_eval_meta.extend(self._aligned_eval_meta(res))
             acc_raw_vals.extend(res.get("rawEvalValues") or [])
             acc_escalations.extend(res.get("escalations") or [])
             tm = res.get("timings") if isinstance(res.get("timings"), dict) else {}
@@ -4525,6 +4573,7 @@ class BrowserEngine:
                         "title": sess.last_title,
                         "errors": acc_errors,
                         "evalOutputs": acc_evals,
+                        "evalOutputMeta": acc_eval_meta,
                         "rawEvalValues": acc_raw_vals,
                         "escalations": acc_escalations,
                         "cursor": last_cursor,
@@ -4542,6 +4591,7 @@ class BrowserEngine:
                     cur_steps, report_line = cont
                     had_pre_steps = True
                     acc_evals.append(report_line)
+                    acc_eval_meta.append({"stepIndex": None, "jsType": "string"})
                     if payload.get("skipSnapshot") and not cur_steps:
                         return {
                             "didNavigate": did_navigate,
@@ -4549,6 +4599,7 @@ class BrowserEngine:
                             "title": sess.last_title,
                             "errors": acc_errors,
                             "evalOutputs": acc_evals,
+                            "evalOutputMeta": acc_eval_meta,
                             "rawEvalValues": acc_raw_vals,
                             "escalations": acc_escalations,
                             "cursor": last_cursor,
@@ -4576,6 +4627,7 @@ class BrowserEngine:
                         "title": sess.last_title,
                         "errors": acc_errors,
                         "evalOutputs": acc_evals,
+                        "evalOutputMeta": acc_eval_meta,
                         "rawEvalValues": acc_raw_vals,
                         "escalations": acc_escalations,
                         "cursor": last_cursor,
@@ -4592,6 +4644,7 @@ class BrowserEngine:
                 res["didNavigate"] = True
             res["errors"] = acc_errors
             res["evalOutputs"] = acc_evals
+            res["evalOutputMeta"] = acc_eval_meta
             res["rawEvalValues"] = acc_raw_vals
             res["escalations"] = acc_escalations
             if last_cursor is not None and not res.get("cursor"):
@@ -5006,39 +5059,84 @@ class BrowserEngine:
                 return {"ok": False, "count": 0, "error": f"{type(exc).__name__}: {exc}", "results": []}
         return {"ok": False, "count": 0, "error": "Chrome MV3 extension bridge is not connected", "results": []}
 
-    def _zero_tab_read(self, req: dict[str, Any]) -> str | None:
+    @staticmethod
+    def _sanitize_zero_tab_error(msg: str) -> str:
+        clean = re.sub(r"https?://[^\s'\"?]+\?[^\s'\"]*", "<redacted-url>", str(msg or ""))
+        clean = re.sub(r"(?i)(bearer|token|cookie|authorization|secret|apikey|api_key)\s*[:=]\s*\S+", r"\1=<redacted>", clean)
+        clean = " ".join(clean.split())
+        return clean[:160]
+
+    @staticmethod
+    def _attach_zero_tab_diag(out: str, diag: str | None) -> str:
+        if not diag:
+            return out
+        line = f"! site2cli_fallback: {diag}"
+        if out.startswith("#") and "\n" in out:
+            head, rest = out.split("\n", 1)
+            return f"{head}\n{line}\n{rest}"
+        return f"{line}\n{out}"
+
+    def _zero_tab_read(self, req: dict[str, Any]) -> tuple[str | None, str | None]:
         # An unbound lookup can use a recipe. Explicit browser work (including
         # selectors, tab handles and observations) keeps its normal semantics.
         url = req.get("url")
         if not url or req.get("site2cli") is False:
-            return None
+            return None, None
         steps = req.get("steps") or []
         if not (steps or req.get("ephemeral") or req.get("site2cli")):
-            return None
+            return None, None
         if req.keys() - {"url", "surface", "steps", "ephemeral", "site2cli", "agent", "cursor",
                          "sessionLabel", "timeout", "_orca"}:
-            return None
+            return None, None
         if steps:
             step = steps[0]
-            if len(steps) != 1 or step.keys() - {"op", "action"}:
-                return None
+            if len(steps) != 1 or not isinstance(step, dict) or step.keys() - {"op", "action"}:
+                return None, None
             if str(step.get("op") or step.get("action")).lower() not in ("text", "readtext", "readmain"):
-                return None
+                return None, None
 
         from fmu.headlessify import list_adapters, run_site_action
         from fmu.site_url_match import match_zero_tab_read
 
         try:
-            hit = match_zero_tab_read(_normalize_nav_url(url), list_adapters())
-            if not hit:
-                return None
+            adapters = list_adapters()
+        except OSError:
+            return None, None
+        hit = match_zero_tab_read(_normalize_nav_url(url), adapters)
+        if not hit:
+            return None, None
+        try:
             result = run_site_action(hit.site, hit.action, hit.args, bg_fetch_fn=self.bg_fetch)
-        except (OSError, ValueError):
-            # Invalid/unavailable local recipe. The caller still wants a browser read.
-            return None
+        except ValueError as exc:
+            diag = json.dumps(
+                {
+                    "site": hit.site,
+                    "action": hit.action,
+                    "error": "ValueError",
+                    "detail": self._sanitize_zero_tab_error(str(exc)),
+                },
+                ensure_ascii=False,
+            )
+            return None, diag
+        except OSError:
+            return None, None
         if not result.get("ok"):
-            return None
-        return json.dumps({"site2cli": hit.site, "tabsOpened": 0, **result}, ensure_ascii=False)
+            status = int(result.get("status") or 0)
+            failure_class = str(result.get("failure_class") or "")
+            if status in (401, 403) or failure_class == "auth_required" or result.get("auth_required"):
+                diag = json.dumps(
+                    {
+                        "site": hit.site,
+                        "action": hit.action,
+                        "status": status,
+                        "failure_class": failure_class or "auth_required",
+                        "auth_required": True,
+                    },
+                    ensure_ascii=False,
+                )
+                return None, diag
+            return None, None
+        return json.dumps({"site2cli": hit.site, "tabsOpened": 0, **result}, ensure_ascii=False), None
 
     def match_adapter_for_url(self, url: str) -> dict[str, Any] | None:
         """[3.7] Match a concrete URL against installed Site2CLI adapters without regexes."""
@@ -5422,7 +5520,7 @@ class BrowserEngine:
             for k in ("reset", "bridgeStatus", "listTabs", "listExtensions")
         ) and not is_self_reload_ext and is_user_stopped():
             return USER_STOPPED_ERROR
-        lookup = self._zero_tab_read(req)
+        lookup, zero_tab_diag = self._zero_tab_read(req)
         if lookup is not None:
             return lookup
         if "_bridgeRpc" in req:
@@ -5443,8 +5541,10 @@ class BrowserEngine:
             _, tab_id = _batch_target(req)
             mode = str(req.get("mode") or "chrome")
             if self._can_run_direct_mv3(mode=mode, tab_id=tab_id):
-                return self._execute_batch_with_retry(req)
-        return self._run_sync(lambda: self._execute_batch_with_retry(req))
+                return self._attach_zero_tab_diag(self._execute_batch_with_retry(req), zero_tab_diag)
+        return self._attach_zero_tab_diag(
+            self._run_sync(lambda: self._execute_batch_with_retry(req)), zero_tab_diag
+        )
 
     def _tool_guards(self, steps: list[dict[str, Any]]) -> tuple[set[str], bool]:
         # The domain can change while the prefix runs. Identify possible host
@@ -6461,6 +6561,7 @@ class BrowserEngine:
             last_idx = 0
             combined_errors: list[str] = []
             combined_evals: list[str] = []
+            combined_eval_meta: list[dict[str, Any]] = []
             res: dict[str, Any] = {}
             had_pre_on_current_page = False
             initial_batch_url = str(getattr(sess._raw_page, "url", "") or sess.last_url or "")
@@ -6474,10 +6575,10 @@ class BrowserEngine:
                     # the wait. Keep the stop/navigation boundary before the suffix.
                     wait_ms = int(b_step["ms"])
                     adaptive = wait_ms > IDLE_QUIET_MS and not b_step.get("strict")
-                    chunks = [active_steps[last_idx:b_idx]]
+                    chunks = [(last_idx, active_steps[last_idx:b_idx])]
                     if adaptive:
-                        chunks.append([b_step])
-                    for pre_steps in chunks:
+                        chunks.append((b_idx, [b_step]))
+                    for chunk_start, pre_steps in chunks:
                         if not pre_steps:
                             continue
                         t_ip0 = time.perf_counter()
@@ -6511,6 +6612,7 @@ class BrowserEngine:
                         escalation_ms += (time.perf_counter() - t_esc0) * 1000.0
                         combined_errors.extend(res.get("errors") or [])
                         combined_evals.extend(res.get("evalOutputs") or [])
+                        combined_eval_meta.extend(self._aligned_eval_meta(res, step_offset=chunk_start))
                         if res.get("didNavigate"):
                             navigated_in_batch = True
                             had_pre_on_current_page = False
@@ -6573,6 +6675,7 @@ class BrowserEngine:
                         escalation_ms += (time.perf_counter() - t_esc0) * 1000.0
                         combined_errors.extend(res.get("errors") or [])
                         combined_evals.extend(res.get("evalOutputs") or [])
+                        combined_eval_meta.extend(self._aligned_eval_meta(res, step_offset=last_idx))
                     raw_nav_url = str(b_step.get("url") or b_step.get("value") or "").strip()
                     nav_url = _normalize_nav_url(raw_nav_url) if raw_nav_url else ""
                     if nav_url and nav_url != sess._raw_page.url:
@@ -6627,6 +6730,7 @@ class BrowserEngine:
                         escalation_ms += (time.perf_counter() - t_esc0) * 1000.0
                         combined_errors.extend(res.get("errors") or [])
                         combined_evals.extend(res.get("evalOutputs") or [])
+                        combined_eval_meta.extend(self._aligned_eval_meta(res, step_offset=last_idx))
                         if res.get("didNavigate"):
                             navigated_in_batch = True
                             had_pre_on_current_page = False
@@ -6663,6 +6767,7 @@ class BrowserEngine:
                             combined_evals.append(
                                 json.dumps(sess.get_diagnostics(clear=bool(b_step.get("clear"))), ensure_ascii=False)
                             )
+                            combined_eval_meta.append({"stepIndex": b_idx, "jsType": "array"})
                         elif b_op == "clearerrors":
                             sess.clear_diagnostics()
                     except _RPC_OR_IO_ERRORS as host_exc:
@@ -6708,6 +6813,7 @@ class BrowserEngine:
                     )
                     combined_errors.extend(res.get("errors") or [])
                     combined_evals.extend(res.get("evalOutputs") or [])
+                    combined_eval_meta.extend(self._aligned_eval_meta(res, step_offset=last_idx))
                     if combined_errors:
                         raise RuntimeError("File operation failed: " + "; ".join(map(str, combined_errors)))
                     file_esc = next((e for e in reversed(res.get("escalations") or [])
@@ -6777,7 +6883,9 @@ class BrowserEngine:
                 skip_snapshot=False,
             )
             res["errors"] = combined_errors + (res.get("errors") or [])
+            res_meta = self._aligned_eval_meta(res, step_offset=last_idx)
             res["evalOutputs"] = combined_evals + (res.get("evalOutputs") or [])
+            res["evalOutputMeta"] = combined_eval_meta + res_meta
         else:
             if is_user_stopped():
                 return USER_STOPPED_ERROR
@@ -6825,9 +6933,14 @@ class BrowserEngine:
                         tab_id=tab_id,
                     )
                     _accum_in_page(res_cont, (time.perf_counter() - t_ip0) * 1000.0)
+                    res_pre_meta = self._aligned_eval_meta(res)
+                    res_cont_meta = self._aligned_eval_meta(res_cont)
                     for key in ("errors", "evalOutputs", "rawEvalValues", "escalations"):
                         mid = [report_line] if key == "evalOutputs" else []
                         res_cont[key] = list(res.get(key) or []) + mid + list(res_cont.get(key) or [])
+                    res_cont["evalOutputMeta"] = (
+                        res_pre_meta + [{"stepIndex": None, "jsType": "string"}] + res_cont_meta
+                    )
                     res = res_cont
             else:
                 t_ip0 = time.perf_counter()
@@ -7138,19 +7251,22 @@ class BrowserEngine:
             sess._last_eval_outputs.clear()
         any_eval_truncated = False
         if res.get("evalOutputs"):
-            # Text reads share evalOutputs with eval steps but have their own
-            # extraction limit. Do not shift the following eval's maxChars.
-            eval_steps_meta = [
-                s if op in ("eval", "evaluate") else None
-                for s in active_steps
-                if (op := str(s.get("op") or s.get("action") or "").lower())
-                in ("eval", "evaluate", "text", "readtext", "readmain")
-            ]
+            eval_meta = self._aligned_eval_meta(res)
             allow_eval_diff = req.get("diff") is not False
             for idx_ev, ev in enumerate(res["evalOutputs"]):
-                ev_step = eval_steps_meta[idx_ev] if idx_ev < len(eval_steps_meta) else None
-                ov = ev_step.get("maxChars") if ev_step else None
-                fmt_ev, was_trunc = _format_eval_output_with_flag(ev, max_chars_override=ov)
+                meta = eval_meta[idx_ev]
+                step_idx = meta.get("stepIndex")
+                ev_step = (
+                    active_steps[step_idx]
+                    if isinstance(step_idx, int) and 0 <= step_idx < len(active_steps)
+                    else None
+                )
+                ev_op = str(ev_step.get("op") or ev_step.get("action") or "").lower() if isinstance(ev_step, dict) else ""
+                is_eval_step = ev_op in ("eval", "evaluate")
+                ov = ev_step.get("maxChars") if is_eval_step else None
+                fmt_ev, was_trunc = _format_eval_output_with_flag(
+                    ev, max_chars_override=ov, js_type=meta.get("jsType"),
+                )
                 if was_trunc:
                     any_eval_truncated = True
                 emitted_ev = fmt_ev

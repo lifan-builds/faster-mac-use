@@ -961,14 +961,133 @@ def _derive_action_name(method: str, path_template: str, body: Any = None) -> st
     return f"{prefix}{stem}"[:40]
 
 
+def _graphql_operations(doc: str) -> list[tuple[str, str | None]] | None:
+    """Return top-level GraphQL (kind, name) pairs, or None if unbalanced/malformed."""
+    n = len(doc)
+    i = 0
+    brace_depth = 0
+    paren_depth = 0
+    ops: list[tuple[str, str | None]] = []
+    pending_op: str | None = None
+    in_fragment = False
+
+    while i < n:
+        ch = doc[i]
+        if ch in " \t\r\n,":
+            i += 1
+            continue
+        if ch == "#":
+            while i < n and doc[i] != "\n":
+                i += 1
+            continue
+        if ch == '"':
+            if doc[i : i + 3] == '"""':
+                i += 3
+                while i < n:
+                    if doc[i : i + 3] == '"""' and doc[i - 1] != "\\":
+                        i += 3
+                        break
+                    i += 1
+                else:
+                    return None
+            else:
+                i += 1
+                while i < n:
+                    if doc[i] == "\\":
+                        i += 2
+                        continue
+                    if doc[i] == '"':
+                        i += 1
+                        break
+                    i += 1
+                else:
+                    return None
+            continue
+        if ch == "{":
+            if brace_depth == 0 and paren_depth == 0:
+                if pending_op is not None:
+                    ops.append((pending_op, None))
+                    pending_op = None
+                elif not in_fragment:
+                    ops.append(("query", None))
+                in_fragment = False
+            brace_depth += 1
+            i += 1
+            continue
+        if ch == "}":
+            brace_depth -= 1
+            if brace_depth < 0:
+                return None
+            i += 1
+            continue
+        if ch == "(":
+            if brace_depth == 0 and paren_depth == 0 and pending_op is not None:
+                ops.append((pending_op, None))
+                pending_op = None
+            paren_depth += 1
+            i += 1
+            continue
+        if ch == ")":
+            paren_depth -= 1
+            if paren_depth < 0:
+                return None
+            i += 1
+            continue
+        if brace_depth == 0 and paren_depth == 0 and (ch.isalpha() or ch == "_"):
+            j = i + 1
+            while j < n and (doc[j].isalnum() or doc[j] == "_"):
+                j += 1
+            word = doc[i:j]
+            if pending_op is not None:
+                ops.append((pending_op, word))
+                pending_op = None
+            elif word in ("query", "mutation", "subscription"):
+                pending_op = word
+                in_fragment = False
+            elif word == "fragment":
+                in_fragment = True
+            i = j
+            continue
+        if brace_depth == 0 and paren_depth == 0 and ch == "@" and pending_op is not None:
+            ops.append((pending_op, None))
+            pending_op = None
+        i += 1
+
+    if brace_depth != 0 or paren_depth != 0 or pending_op is not None:
+        return None
+    return ops
+
+
+def _effective_response_format(action: dict[str, Any]) -> str:
+    resp_spec = action.get("response") if isinstance(action.get("response"), dict) else {}
+    contract = action.get("contract") if isinstance(action.get("contract"), dict) else {}
+    return str(resp_spec.get("format") or contract.get("content_type") or "").strip().lower()
+
+
 def _classify_side_effect(method: str, body: Any = None) -> str:
     m = str(method or "GET").upper()
     if m in ("GET", "HEAD"):
         return "read"
-    if m == "POST" and isinstance(body, dict):
-        q = str(body.get("query") or "").lstrip()
-        if q.startswith("query") and "mutation" not in q[:80].lower():
-            return "read"
+    if m == "POST":
+        payload = body
+        if isinstance(payload, str) and payload.lstrip().startswith("{"):
+            try:
+                payload = json.loads(payload)
+            except ValueError:
+                payload = None
+        if isinstance(payload, dict) and isinstance(payload.get("query"), str):
+            ops = _graphql_operations(payload["query"])
+            if not ops or any(kind != "query" for kind, _ in ops):
+                return "write"
+            op_name = payload.get("operationName")
+            if op_name is not None and op_name != "":
+                if not isinstance(op_name, str):
+                    return "write"
+                if sum(1 for _, name in ops if name == op_name) == 1:
+                    return "read"
+                return "write"
+            if len(ops) == 1:
+                return "read"
     return "write"
 
 
@@ -2352,7 +2471,7 @@ def _run_site_action_once(adapter, action_name, args, *, tier, confirm_write, ra
     req_spec = action.get("request") or {}
     auth = req_spec.get("auth") or {}
     resp_spec = action.get("response") if isinstance(action.get("response"), dict) else {}
-    resp_format = str(resp_spec.get("format") or (action.get("contract") or {}).get("content_type") or "").lower()
+    resp_format = _effective_response_format(action)
 
     # [3.6] bareCall credential isolation for untrusted/unreviewed adapters
     from fmu.site_vet import requires_bare_call

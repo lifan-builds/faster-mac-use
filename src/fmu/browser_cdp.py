@@ -345,7 +345,12 @@ _JS_NON_EXPR_STMT_RE = re.compile(
 
 
 def _cap_eval(
-    val: Any, max_chars: int | None = None, *, rendered: bool = False, preview: bool = True,
+    val: Any,
+    max_chars: int | None = None,
+    *,
+    rendered: bool = False,
+    preview: bool = True,
+    js_type: str | None = None,
 ) -> tuple[Any, str, bool]:
     """Share the inline budget between typed evalValue and rendered batch outputs."""
     if val is None and not rendered:
@@ -368,13 +373,23 @@ def _cap_eval(
 
     from fmu.site_results import store_result
 
-    # The batch protocol renders objects as JSON strings before crossing the bridge.
-    if rendered and raw.startswith(("{", "[")):
+    # Only decode rendered JSON when the runtime reported an object/array JS value;
+    # never guess structured type from serialized string text.
+    if rendered and js_type in ("object", "array"):
         try:
-            val = json.loads(raw)
+            parsed = json.loads(raw)
         except (ValueError, RecursionError):
-            val = raw
-    kind = {dict: "object", list: "array", str: "string", bool: "boolean"}.get(type(val), "number")
+            parsed = raw
+        if (js_type == "object" and isinstance(parsed, dict)) or (
+            js_type == "array" and isinstance(parsed, list)
+        ):
+            val = parsed
+    if rendered and js_type in ("boolean", "number", "null"):
+        kind = js_type
+    else:
+        kind = {dict: "object", list: "array", str: "string", bool: "boolean", type(None): "null"}.get(
+            type(val), "number"
+        )
     sample = val[0] if isinstance(val, list) and val else val
     edge = min(96, max(1, max_chars // 8))
     out = {
@@ -393,8 +408,10 @@ def _cap_eval(
     return out, json.dumps(out, ensure_ascii=False, separators=(",", ":")), True
 
 
-def _format_eval_output_with_flag(val: Any, max_chars_override: int | None = None) -> tuple[str, bool]:
-    _, text, truncated = _cap_eval(val, max_chars_override, rendered=True)
+def _format_eval_output_with_flag(
+    val: Any, max_chars_override: int | None = None, *, js_type: str | None = None,
+) -> tuple[str, bool]:
+    _, text, truncated = _cap_eval(val, max_chars_override, rendered=True, js_type=js_type)
     return text, truncated
 
 

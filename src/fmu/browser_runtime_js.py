@@ -4514,11 +4514,22 @@ ${expr}
 
     const errors = [];
     const evalOutputs = [];
+    const evalOutputMeta = [];
     const rawEvalValues = [];
     const escalations = [];
     const stepOffset = Number(req.stepOffset || 0);
     const tExecStart = performance.now();
     let ranMacro = false;
+
+    const jsValueType = (v) => {
+      if (v === null) return "null";
+      if (Array.isArray(v)) return "array";
+      return typeof v;
+    };
+    const pushEvalOutput = (text, stepIdx, jsType) => {
+      evalOutputs.push(text);
+      evalOutputMeta.push({ stepIndex: stepOffset + stepIdx, jsType: jsType || "string" });
+    };
 
     const makeNavigatedEarlyReturn = (nextIdx) => ({
       navigated: true,
@@ -4527,6 +4538,7 @@ ${expr}
       title: document.title,
       errors,
       evalOutputs,
+      evalOutputMeta,
       rawEvalValues,
       escalations,
       cursor: st.cursor,
@@ -4548,6 +4560,7 @@ ${expr}
       title: document.title,
       errors,
       evalOutputs,
+      evalOutputMeta,
       rawEvalValues,
       escalations,
       cursor: st.cursor,
@@ -4569,6 +4582,7 @@ ${expr}
       title: document.title,
       errors,
       evalOutputs,
+      evalOutputMeta,
       rawEvalValues,
       escalations,
       cursor: st.cursor,
@@ -4596,6 +4610,7 @@ ${expr}
       title: document.title,
       errors,
       evalOutputs,
+      evalOutputMeta,
       rawEvalValues,
       escalations,
       cursor: st.cursor,
@@ -4617,6 +4632,7 @@ ${expr}
       title: document.title,
       errors,
       evalOutputs,
+      evalOutputMeta,
       rawEvalValues,
       escalations,
       cursor: st.cursor,
@@ -4771,7 +4787,7 @@ ${expr}
         );
         if (op === "captchastatus" || op === "captcha_status" || op === "detectcaptcha" || op === "detect_captcha") {
           const capRes = inspectCaptchaChallenge();
-          evalOutputs.push(safeStringifyEval(capRes));
+          pushEvalOutput(safeStringifyEval(capRes), i, jsValueType(capRes));
           if (req.returnRawEval) rawEvalValues.push(toCloneableEval(capRes));
           continue;
         }
@@ -4793,7 +4809,7 @@ ${expr}
           if (capNow.detected && capNow.humanRequired) {
             return makeSolveCaptchaStepReturn(i + 1, capNow, s);
           }
-          evalOutputs.push(`solveCaptcha: no blocking challenge (${capNow.detected ? "already solved" : "none detected"})`);
+          pushEvalOutput(`solveCaptcha: no blocking challenge (${capNow.detected ? "already solved" : "none detected"})`, i, "string");
           continue;
         }
         if (op === "waitfor" || op === "wait_for" || op === "waituntil" || (op === "wait" && hasWaitCond)) {
@@ -4829,7 +4845,7 @@ ${expr}
             rawEvalValues.push({ confirmed: true });
           }
           if (wRes.ok && wRes.evalOutput !== undefined) {
-            evalOutputs.push(wRes.evalOutput);
+            pushEvalOutput(wRes.evalOutput, i, jsValueType(wRes.evalRaw));
             if (req.returnRawEval) rawEvalValues.push(wRes.evalRaw);
           }
           if (wRes.botChallenge) {
@@ -4877,7 +4893,7 @@ ${expr}
         if (op === "text" || op === "readtext" || op === "readmain") {
           const selArg = String(s.selector || s.target || s.uid || "");
           const txtOut = extractReadableText(selArg, Number(s.maxChars || 4000));
-          evalOutputs.push(txtOut);
+          pushEvalOutput(txtOut, i, "string");
           if (req.returnRawEval) rawEvalValues.push(txtOut);
           continue;
         }
@@ -4896,7 +4912,7 @@ ${expr}
           }
           try {
             const res = await runInPageEval(code);
-            if (res !== undefined) evalOutputs.push(safeStringifyEval(res));
+            if (res !== undefined) pushEvalOutput(safeStringifyEval(res), i, jsValueType(res));
             if (req.returnRawEval) rawEvalValues.push(toCloneableEval(res));
           } catch (evalErr) {
             if (evalErr instanceof CspCompileError) {
@@ -4915,7 +4931,7 @@ ${expr}
           if (res?.macro) ranMacro = true;
           store.mutationSeq++;
           if (res !== undefined) {
-            evalOutputs.push(`webmcp(${tName}): ${safeStringifyEval(res)}`);
+            pushEvalOutput(`webmcp(${tName}): ${safeStringifyEval(res)}`, i, "string");
           }
           if (store.navigating) return makeNavigatedEarlyReturn(i + 1);
           continue;
@@ -5205,6 +5221,7 @@ ${expr}
         title: document.title,
         errors,
         evalOutputs,
+        evalOutputMeta,
         rawEvalValues,
         escalations,
         cursor: st.cursor,
@@ -5243,7 +5260,7 @@ ${expr}
       verdict = await verify(req.expect, predicate);
     }
     if (compact && errors.length === 0 && verdict?.ok !== false) {
-      return { verdict, url: location.href, title: document.title, errors, evalOutputs, rawEvalValues, escalations,
+      return { verdict, url: location.href, title: document.title, errors, evalOutputs, evalOutputMeta, rawEvalValues, escalations,
         cursor: st.cursor, lines: [], seq: store.mutationSeq, captcha: captchaHandoffPayload(),
         timings: { execMs, settleMs, snapMs: 0, totalInPageMs: +(performance.now() - tBatchStart).toFixed(2) } };
     }
@@ -5310,6 +5327,7 @@ ${expr}
       useDiff,
       errors,
       evalOutputs,
+      evalOutputMeta,
       rawEvalValues,
       escalations,
       captcha: captchaHandoffPayload(),

@@ -243,14 +243,25 @@ def test_typed_overflow_and_cli_retrieval(tmp_path, monkeypatch):
 def test_rendered_object_and_plain_string_overflow(tmp_path, monkeypatch):
     monkeypatch.setenv("FMU_HOME", str(tmp_path))
     val = {"k" * 5000: "data", **{str(i): i for i in range(4000)}}
-    text, truncated = _format_eval_output_with_flag(json.dumps(val))
+    serialized = json.dumps(val)
+    text, truncated = _format_eval_output_with_flag(serialized, js_type="object")
     preview = json.loads(text)
     assert truncated and len(text) < 512
     assert preview["type"] == "object" and preview["length"] == len(val)
     assert len(preview["keys"]) == 5
     assert site_results.load_result(preview["resultId"])["data"] == val
+
+    # JSON.stringify(...) returns a JS string: never guess dict/object from serialized text.
+    for js_type in ("string", None):
+        str_text, str_trunc = _format_eval_output_with_flag(serialized, 512, js_type=js_type)
+        str_preview = json.loads(str_text)
+        assert str_trunc and str_preview["type"] == "string" and "keys" not in str_preview
+        assert str_preview["length"] == len(serialized)
+        cached = site_results.load_result(str_preview["resultId"])["data"]
+        assert isinstance(cached, str) and cached == serialized
+
     raw = "{plain" + "x" * 1000 + "end"
-    text, truncated = _format_eval_output_with_flag(raw, 512)
+    text, truncated = _format_eval_output_with_flag(raw, 512, js_type="string")
     preview = json.loads(text)
     assert truncated and preview["type"] == "string"
     assert preview["head"].startswith("{plain") and preview["tail"].endswith("end")
@@ -261,3 +272,196 @@ def test_unavailable_cache_still_returns_bounded_preview(monkeypatch):
     monkeypatch.setattr(site_results, "store_result", Mock(side_effect=OSError("disk full")))
     preview, text, truncated = _cap_eval("x" * 50000)
     assert truncated and "cacheError" in preview and "resultId" not in preview and len(text) < 512
+
+
+def test_graphql_query_first_mutation_and_uppercase_file_format_never_auto_route():
+    # Bug 1: query-first GraphQL doc with a later mutation selected via operationName
+    # (>80 chars in) must be rejected for both routing and hints.
+    gql_doc = (
+        "query ReadItem($id: ID!) { item(id: $id) { id title description price currency stock } }\n"
+        "mutation DeleteItem($id: ID!) { deleteItem(id: $id) { ok } }"
+    )
+    gql_mutation_spec = {
+        "trigger": {"url": "https://shop.test/items/{id}"},
+        "side_effect": "read",
+        "tier": "http",
+        "args": {"id": {"required": True}},
+        "request": {
+            "method": "POST",
+            "url": "https://api.shop.test/graphql",
+            "body": {"query": gql_doc, "operationName": "DeleteItem", "variables": {"id": "{{id}}"}},
+        },
+    }
+    adapter = {"site": "shop", "domain": "shop.test", "actions": {"item": gql_mutation_spec}}
+    assert match_zero_tab_read(URL, [adapter]) is None
+    assert headlessify._classify_side_effect("POST", gql_mutation_spec["request"]["body"]) == "write"
+
+    # A pure GraphQL read query (even if a comment or string mentions "mutation") is allowed.
+    gql_read_spec = {
+        **gql_mutation_spec,
+        "request": {
+            "method": "POST",
+            "url": "https://api.shop.test/graphql",
+            "body": {
+                "query": '# comment mentioning mutation\nquery ReadItem($id: ID!) { item(id: $id, note: "mutation") { id } }',
+                "operationName": "ReadItem",
+                "variables": {"id": "{{id}}"},
+            },
+        },
+    }
+    assert match_zero_tab_read(URL, [{"site": "shop", "domain": "shop.test", "actions": {"item": gql_read_spec}}]) is not None
+
+    # Bug 1b: uppercase/mixed-case response.format="FILE" with default out_dir must be rejected.
+    file_spec = {
+        **READ,
+        "args": {"id": {"required": True}, "out_dir": {"default": "/tmp/dl"}},
+        "response": {"format": "FILE"},
+    }
+    assert match_zero_tab_read(URL, [{"site": "shop", "domain": "shop.test", "actions": {"item": file_spec}}]) is None
+    contract_file_spec = {**READ, "contract": {"content_type": " FILE "}}
+    assert match_zero_tab_read(URL, [{"site": "shop", "domain": "shop.test", "actions": {"item": contract_file_spec}}]) is None
+
+
+def test_unaccounted_query_params_and_fragments_decline_auto_replay():
+    # Bug 2: /list?category=books must not silently replay /list.
+    list_url = "https://shop.test/list"
+    bare_list = {"site": "shop", "domain": "shop.test", "actions": {
+        "list": {"request": {"method": "GET", "url": list_url}}
+    }}
+    assert match_zero_tab_read(list_url, [bare_list]) is not None
+    assert match_zero_tab_read(list_url + "?category=books", [bare_list]) is None
+    assert match_zero_tab_read(list_url + "#/books", [bare_list]) is None
+    assert match_zero_tab_read(list_url + "#reviews", [bare_list]) is None
+
+    # Partial query templates must still reject extra or duplicate query params.
+    param_list = {"site": "shop", "domain": "shop.test", "actions": {
+        "list": {"request": {"method": "GET", "url": list_url, "query": {"kind": "popular", "page": "{page}"}}}
+    }}
+    assert match_zero_tab_read(list_url + "?kind=popular&page=2&category=books", [param_list]) is None
+    assert match_zero_tab_read(list_url + "?kind=popular&page=1&page=2", [param_list]) is None
+    assert match_zero_tab_read(list_url + "?kind=popular&page=2", [param_list]).args == {"page": "2"}
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_zero_tab_auth_failure_preserves_sanitized_diag_on_fallback(lookup, status):
+    # Bug 3: 401/403 auth_required falls back to browser AND preserves sanitized auth diagnostics.
+    engine, fetch, browser = lookup
+    fetch.return_value = {"status": status, "body": "Bearer super-secret-token"}
+    browser.return_value = "# tab=t1\npage"
+    req = {"url": URL, "ephemeral": True}
+    out = engine.execute_batch(req)
+    browser.assert_called_once_with(req)
+    assert out.startswith("# tab=t1\n! site2cli_fallback: ")
+    diag_line = out.splitlines()[1].removeprefix("! site2cli_fallback: ")
+    diag = json.loads(diag_line)
+    assert diag["site"] == "shop" and diag["action"] == "item"
+    assert diag["status"] == status and diag["auth_required"] is True
+    assert "super-secret-token" not in out
+
+
+def test_zero_tab_value_error_preserves_sanitized_diag_and_non_expected_errors_propagate(lookup, monkeypatch):
+    # Bug 3: ValueError from run_site_action preserves sanitized diagnostics on fallback;
+    # unexpected internal errors are not swallowed.
+    engine, _fetch, browser = lookup
+    monkeypatch.setattr(
+        headlessify,
+        "run_site_action",
+        Mock(side_effect=ValueError("Missing arg for https://api.shop.test/items?token=secret123 bearer=xyz")),
+    )
+    out = engine.execute_batch({"url": URL, "ephemeral": True})
+    assert out.startswith("! site2cli_fallback: ") and out.endswith("\nbrowser")
+    diag = json.loads(out.splitlines()[0].removeprefix("! site2cli_fallback: "))
+    assert diag["error"] == "ValueError" and diag["site"] == "shop"
+    assert "secret123" not in out and "xyz" not in out
+
+    monkeypatch.setattr(headlessify, "run_site_action", Mock(side_effect=RuntimeError("bug")))
+    with pytest.raises(RuntimeError, match="bug"):
+        engine.execute_batch({"url": URL, "ephemeral": True})
+
+
+def test_waitfor_js_does_not_steal_following_eval_maxchars_and_json_stringify_stays_string(tmp_path, monkeypatch):
+    # Bug 4: waitFor(js=42) followed by eval(maxChars=0) keeps maxChars=0 on the eval step,
+    # and JSON.stringify(...) string output stays type="string" rather than being decoded as a dict.
+    monkeypatch.setenv("FMU_HOME", str(tmp_path))
+    engine = BrowserEngine()
+    try:
+        sess = BrowserTabSession(engine, "t1", Mock(url="https://example.test/"), None,
+                                 last_url="https://example.test/", is_extension=True)
+        sess.ensure_runtime = Mock()
+        sess.enable_background_focus_emulation = Mock()
+
+        big_str = "A" * 20000
+        json_str = json.dumps({"k": "B" * 20000})
+        monkeypatch.setattr(
+            engine,
+            "_eval_batch_handling_navigation",
+            Mock(return_value={
+                "lines": ["page"],
+                "evalOutputs": ["42", big_str, json_str, json_str],
+                "evalOutputMeta": [
+                    {"stepIndex": 0, "jsType": "number"},
+                    {"stepIndex": 1, "jsType": "string"},
+                    {"stepIndex": 2, "jsType": "string"},
+                    {"stepIndex": 3, "jsType": "object"},
+                ],
+            }),
+        )
+        steps = [
+            {"op": "waitFor", "js": "42"},
+            {"op": "eval", "code": "'A'.repeat(20000)", "maxChars": 0},
+            {"op": "eval", "code": "JSON.stringify({k: 'B'.repeat(20000)})", "maxChars": 512},
+            {"op": "eval", "code": "({k: 'B'.repeat(20000)})", "maxChars": 512},
+        ]
+        out = engine._execute_batch_session(
+            sess=sess, req={"diff": False}, t0=time.perf_counter(), agent_id="default", tab_id="t1",
+            mode="extension", require_ext=True, steps=steps, mb_op="batch", done_payload={},
+        )
+        eval_lines = [line[2:] for line in out.splitlines() if line.startswith("> ")]
+        assert eval_lines[0] == "42"
+        assert eval_lines[1] == big_str
+        str_preview = json.loads(eval_lines[2])
+        assert str_preview["truncated"] is True and str_preview["type"] == "string" and "keys" not in str_preview
+        assert site_results.load_result(str_preview["resultId"])["data"] == json_str
+        obj_preview = json.loads(eval_lines[3])
+        assert obj_preview["truncated"] is True and obj_preview["type"] == "object" and obj_preview["keys"] == ["k"]
+        assert site_results.load_result(obj_preview["resultId"])["data"] == {"k": "B" * 20000}
+    finally:
+        engine.shutdown()
+
+
+def test_in_page_runtime_emits_step_index_and_js_type_for_waitfor_and_eval():
+    # Verify IN_PAGE_RUNTIME_JS itself emits accurate evalOutputMeta for waitFor(js) + eval + JSON.stringify.
+    harness = """
+const assert = require("node:assert/strict");
+globalThis.window = globalThis;
+globalThis.addEventListener = () => {};
+globalThis.removeEventListener = () => {};
+globalThis.location = new URL("https://example.test/");
+globalThis.performance = {now: () => 0};
+globalThis.MutationObserver = class { observe() {} };
+globalThis.document = {readyState: "complete", body: {innerText: "hi"}, documentElement: {},
+  querySelectorAll: () => [], querySelector: () => null, getElementById: () => null};
+"""
+    script = """
+(async () => {
+  const out = await window.__fmu.executeBatch({
+    steps: [
+      {op: "waitFor", js: "42", timeoutMs: 100},
+      {op: "eval", code: "JSON.stringify({a: 1})"},
+      {op: "eval", code: "({a: 1})"}
+    ],
+    skipSnapshot: true
+  });
+  assert.deepEqual(out.errors, []);
+  assert.deepEqual(out.evalOutputs, ["42", '{"a":1}', '{"a":1}']);
+  assert.deepEqual(out.evalOutputMeta, [
+    {stepIndex: 0, jsType: "number"},
+    {stepIndex: 1, jsType: "string"},
+    {stepIndex: 2, jsType: "object"}
+  ]);
+  console.log("ok");
+})();
+"""
+    proc = subprocess.run(["node"], input=harness + IN_PAGE_RUNTIME_JS + script,
+                          capture_output=True, text=True, timeout=5)
+    assert proc.returncode == 0 and proc.stdout.strip() == "ok", proc.stderr

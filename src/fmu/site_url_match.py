@@ -292,9 +292,16 @@ def match_url(
 
 def match_zero_tab_read(url: str, adapters: list[dict[str, Any]]) -> UrlMatch | None:
     """Pick a runnable read, even when a more specific write shares the URL."""
-    from fmu.headlessify import _classify_side_effect
+    from fmu.headlessify import (
+        _build_request_url_and_payload,
+        _classify_side_effect,
+        _effective_response_format,
+    )
 
     target = urlparse(url)
+    target_q = parse_qsl(target.query, keep_blank_values=True)
+    target_q_keys = {k for k, _ in target_q}
+    has_dup_query = len(target_q) != len(target_q_keys)
     by_site = {ad["site"]: ad for ad in adapters if ad.get("site") and ad.get("domain")}
     for hit in match_url(url, list(by_site.values())):
         spec = by_site[hit.site]["actions"][hit.action]
@@ -303,13 +310,9 @@ def match_zero_tab_read(url: str, adapters: list[dict[str, Any]]) -> UrlMatch | 
             continue
         if spec.get("tier", "http") not in ("http", "mv3_fetch") or spec.get("steps"):
             continue
-        if spec.get("side_effect", "read") != "read" or _classify_side_effect(
-            request.get("method"), request.get("body")
-        ) != "read":
+        if str(spec.get("side_effect") or "read").strip().lower() != "read":
             continue
-        response = spec.get("response")
-        if (isinstance(response, dict) and response.get("format") == "file"
-                or (spec.get("contract") or {}).get("content_type") == "file"):
+        if _effective_response_format(spec) == "file":
             continue
         template = urlparse(hit.template)
         try:
@@ -321,10 +324,22 @@ def match_zero_tab_read(url: str, adapters: list[dict[str, Any]]) -> UrlMatch | 
         # conflicting fixed query value must not select that recipe for replay.
         if hit.template == request["url"] and request.get("query") and not template.query:
             continue
+        # Decline auto-replay when target query params or fragments are unaccounted for.
+        template_q_keys = {k for k, _ in parse_qsl(template.query, keep_blank_values=True)}
+        if has_dup_query or (target_q_keys - template_q_keys):
+            continue
+        if target.fragment and not template.fragment:
+            continue
         if any(
             name not in hit.args and isinstance(arg, dict) and arg.get("required") and "default" not in arg
             for name, arg in (spec.get("args") or {}).items()
         ):
+            continue
+        try:
+            method, _req_url, _headers, body, _merged = _build_request_url_and_payload(spec, hit.args)
+        except ValueError:
+            continue
+        if _classify_side_effect(method, body) != "read":
             continue
         return hit
     return None

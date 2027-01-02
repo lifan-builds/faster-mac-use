@@ -961,15 +961,25 @@ def _derive_action_name(method: str, path_template: str, body: Any = None) -> st
     return f"{prefix}{stem}"[:40]
 
 
+_GRAPHQL_BODY_KEYS = frozenset({"query", "operationName", "variables", "extensions"})
+
+
 def _graphql_operations(doc: str) -> list[tuple[str, str | None]] | None:
-    """Return top-level GraphQL (kind, name) pairs, or None if unbalanced/malformed."""
+    """Return top-level GraphQL (kind, name) pairs, or None if unbalanced/malformed.
+
+    Each top-level operation (named or anonymous) + its selection set is counted once,
+    and every operation must have a non-empty selection set (rejecting bare `{}`).
+    """
     n = len(doc)
     i = 0
     brace_depth = 0
     paren_depth = 0
     ops: list[tuple[str, str | None]] = []
     pending_op: str | None = None
+    awaiting_selection = False
     in_fragment = False
+    selection_has_token = False
+    in_op_selection = False
 
     while i < n:
         ch = doc[i]
@@ -1008,9 +1018,19 @@ def _graphql_operations(doc: str) -> list[tuple[str, str | None]] | None:
                 if pending_op is not None:
                     ops.append((pending_op, None))
                     pending_op = None
-                elif not in_fragment:
+                    in_op_selection = True
+                    selection_has_token = False
+                elif awaiting_selection:
+                    awaiting_selection = False
+                    in_op_selection = True
+                    selection_has_token = False
+                elif in_fragment:
+                    in_fragment = False
+                    in_op_selection = False
+                else:
                     ops.append(("query", None))
-                in_fragment = False
+                    in_op_selection = True
+                    selection_has_token = False
             brace_depth += 1
             i += 1
             continue
@@ -1018,12 +1038,17 @@ def _graphql_operations(doc: str) -> list[tuple[str, str | None]] | None:
             brace_depth -= 1
             if brace_depth < 0:
                 return None
+            if brace_depth == 0 and in_op_selection:
+                if not selection_has_token:
+                    return None
+                in_op_selection = False
             i += 1
             continue
         if ch == "(":
             if brace_depth == 0 and paren_depth == 0 and pending_op is not None:
                 ops.append((pending_op, None))
                 pending_op = None
+                awaiting_selection = True
             paren_depth += 1
             i += 1
             continue
@@ -1033,7 +1058,12 @@ def _graphql_operations(doc: str) -> list[tuple[str, str | None]] | None:
                 return None
             i += 1
             continue
-        if brace_depth == 0 and paren_depth == 0 and (ch.isalpha() or ch == "_"):
+        if brace_depth > 0:
+            if in_op_selection and (ch.isalpha() or ch == "_" or ch == "."):
+                selection_has_token = True
+            i += 1
+            continue
+        if paren_depth == 0 and (ch.isalpha() or ch == "_"):
             j = i + 1
             while j < n and (doc[j].isalnum() or doc[j] == "_"):
                 j += 1
@@ -1041,19 +1071,27 @@ def _graphql_operations(doc: str) -> list[tuple[str, str | None]] | None:
             if pending_op is not None:
                 ops.append((pending_op, word))
                 pending_op = None
+                awaiting_selection = True
             elif word in ("query", "mutation", "subscription"):
+                if awaiting_selection:
+                    return None
                 pending_op = word
                 in_fragment = False
             elif word == "fragment":
+                if awaiting_selection:
+                    return None
                 in_fragment = True
+            elif not in_fragment and not awaiting_selection:
+                return None
             i = j
             continue
-        if brace_depth == 0 and paren_depth == 0 and ch == "@" and pending_op is not None:
+        if paren_depth == 0 and ch == "@" and pending_op is not None:
             ops.append((pending_op, None))
             pending_op = None
+            awaiting_selection = True
         i += 1
 
-    if brace_depth != 0 or paren_depth != 0 or pending_op is not None:
+    if brace_depth != 0 or paren_depth != 0 or pending_op is not None or awaiting_selection or in_fragment:
         return None
     return ops
 
@@ -1075,7 +1113,11 @@ def _classify_side_effect(method: str, body: Any = None) -> str:
                 payload = json.loads(payload)
             except ValueError:
                 payload = None
-        if isinstance(payload, dict) and isinstance(payload.get("query"), str):
+        if (
+            isinstance(payload, dict)
+            and isinstance(payload.get("query"), str)
+            and set(payload.keys()) <= _GRAPHQL_BODY_KEYS
+        ):
             ops = _graphql_operations(payload["query"])
             if not ops or any(kind != "query" for kind, _ in ops):
                 return "write"
@@ -2226,6 +2268,7 @@ def run_site_action(
     watch_id: str = "",
     threshold: str = "",
     out_dir: Path | str | None = None,
+    exact_action: bool = False,
 ) -> dict[str, Any]:
     eff_max_chars = (0 if raw else 16000) if max_chars is None else int(max_chars)
     if adapter_path:
@@ -2239,7 +2282,7 @@ def run_site_action(
         from fmu.site_registry import install_hint
 
         return {"ok": False, "error": f"No site adapter found for '{site_or_domain}'", "hint": install_hint(site_or_domain)}
-    if not action_name or action_name == "auto":
+    if not exact_action and (not action_name or action_name == "auto"):
         picked = select_default_read_action(adapter)
         if picked:
             action_name = picked

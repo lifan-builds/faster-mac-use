@@ -5060,13 +5060,6 @@ class BrowserEngine:
         return {"ok": False, "count": 0, "error": "Chrome MV3 extension bridge is not connected", "results": []}
 
     @staticmethod
-    def _sanitize_zero_tab_error(msg: str) -> str:
-        clean = re.sub(r"https?://[^\s'\"?]+\?[^\s'\"]*", "<redacted-url>", str(msg or ""))
-        clean = re.sub(r"(?i)(bearer|token|cookie|authorization|secret|apikey|api_key)\s*[:=]\s*\S+", r"\1=<redacted>", clean)
-        clean = " ".join(clean.split())
-        return clean[:160]
-
-    @staticmethod
     def _attach_zero_tab_diag(out: str, diag: str | None) -> str:
         if not diag:
             return out
@@ -5106,14 +5099,16 @@ class BrowserEngine:
         if not hit:
             return None, None
         try:
-            result = run_site_action(hit.site, hit.action, hit.args, bg_fetch_fn=self.bg_fetch)
-        except ValueError as exc:
+            result = run_site_action(
+                hit.site, hit.action, hit.args, bg_fetch_fn=self.bg_fetch, exact_action=True,
+            )
+        except ValueError:
             diag = json.dumps(
                 {
                     "site": hit.site,
                     "action": hit.action,
                     "error": "ValueError",
-                    "detail": self._sanitize_zero_tab_error(str(exc)),
+                    "reason_code": "invalid_recipe_args",
                 },
                 ensure_ascii=False,
             )

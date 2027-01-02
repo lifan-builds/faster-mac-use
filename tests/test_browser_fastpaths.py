@@ -111,10 +111,25 @@ def test_only_runnable_zero_tab_reads_are_suggested(change):
 
 def test_fixed_query_does_not_route_a_different_read():
     url = "https://shop.test/list"
-    action = {"request": {"url": url, "query": {"kind": "popular", "page": "{page}"}}}
+    # Single-brace {page} is not expanded by headlessify's {{var}} template engine; must be declined.
+    bad_action = {"request": {"url": url, "query": {"kind": "popular", "page": "{page}"}}}
+    assert match_zero_tab_read(url + "?kind=popular&page=3", [
+        {"site": "shop", "domain": "shop.test", "actions": {"list": bad_action}}
+    ]) is None
+
+    action = {"request": {"url": url, "query": {"kind": "popular", "page": "{{page}}"}}}
     adapter = {"site": "shop", "domain": "shop.test", "actions": {"list": action}}
     assert match_zero_tab_read(url + "?kind=recent", [adapter]) is None
-    assert match_zero_tab_read(url + "?kind=popular&page=3", [adapter]).args == {"page": "3"}
+    hit = match_zero_tab_read(url + "?kind=popular&page=3", [adapter])
+    assert hit is not None and hit.args == {"page": "3"}
+    _, req_url, _, _, _ = headlessify._build_request_url_and_payload(action, hit.args)
+    assert req_url == "https://shop.test/list?kind=popular&page=3"
+
+    # Percent-encoded query values must be decoded once, not double-decoded (a%252Fb -> a%2Fb -> a%252Fb).
+    enc_hit = match_zero_tab_read(url + "?kind=popular&page=a%252Fb", [adapter])
+    assert enc_hit is not None and enc_hit.args == {"page": "a%2Fb"}
+    _, enc_req_url, _, _, _ = headlessify._build_request_url_and_payload(action, enc_hit.args)
+    assert enc_req_url == "https://shop.test/list?kind=popular&page=a%252Fb"
 
 
 def test_script_and_steps_compile_to_the_same_wait():
@@ -335,7 +350,7 @@ def test_unaccounted_query_params_and_fragments_decline_auto_replay():
 
     # Partial query templates must still reject extra or duplicate query params.
     param_list = {"site": "shop", "domain": "shop.test", "actions": {
-        "list": {"request": {"method": "GET", "url": list_url, "query": {"kind": "popular", "page": "{page}"}}}
+        "list": {"request": {"method": "GET", "url": list_url, "query": {"kind": "popular", "page": "{{page}}"}}}
     }}
     assert match_zero_tab_read(list_url + "?kind=popular&page=2&category=books", [param_list]) is None
     assert match_zero_tab_read(list_url + "?kind=popular&page=1&page=2", [param_list]) is None
@@ -360,23 +375,99 @@ def test_zero_tab_auth_failure_preserves_sanitized_diag_on_fallback(lookup, stat
 
 
 def test_zero_tab_value_error_preserves_sanitized_diag_and_non_expected_errors_propagate(lookup, monkeypatch):
-    # Bug 3: ValueError from run_site_action preserves sanitized diagnostics on fallback;
-    # unexpected internal errors are not swallowed.
+    # Bug 3 & 4: ValueError from run_site_action emits only structured error/reason_code fields
+    # (never raw exception message text); unexpected internal errors are not swallowed.
     engine, _fetch, browser = lookup
     monkeypatch.setattr(
         headlessify,
         "run_site_action",
-        Mock(side_effect=ValueError("Missing arg for https://api.shop.test/items?token=secret123 bearer=xyz")),
+        Mock(side_effect=ValueError("Authorization: Bearer SYNTHETIC_MARKER")),
     )
     out = engine.execute_batch({"url": URL, "ephemeral": True})
     assert out.startswith("! site2cli_fallback: ") and out.endswith("\nbrowser")
     diag = json.loads(out.splitlines()[0].removeprefix("! site2cli_fallback: "))
-    assert diag["error"] == "ValueError" and diag["site"] == "shop"
-    assert "secret123" not in out and "xyz" not in out
+    assert diag == {"site": "shop", "action": "item", "error": "ValueError", "reason_code": "invalid_recipe_args"}
+    assert "SYNTHETIC_MARKER" not in out and "Authorization" not in out and "Bearer" not in out
 
     monkeypatch.setattr(headlessify, "run_site_action", Mock(side_effect=RuntimeError("bug")))
     with pytest.raises(RuntimeError, match="bug"):
         engine.execute_batch({"url": URL, "ephemeral": True})
+
+
+def test_graphql_single_op_without_operation_name_and_non_graphql_post_with_query_key():
+    # Bug 1 (re-review): named query without operationName counts as 1 op -> read;
+    # arbitrary POST JSON with {"query": "{}", "name": "Books"} -> write.
+    assert headlessify._classify_side_effect("POST", {"query": "query Browse { items { id } }"}) == "read"
+    assert headlessify._classify_side_effect("POST", {"query": "{}", "name": "Books"}) == "write"
+    assert headlessify._classify_side_effect("POST", {"query": "{}"}) == "write"
+    assert headlessify._classify_side_effect(
+        "POST", {"query": "{ items { id } }", "name": "Books"}
+    ) == "write"
+
+    trace = [{
+        "url": "https://shop.test/api/saved-searches",
+        "method": "POST",
+        "status": 200,
+        "content_type": "application/json",
+        "request_body": {"query": "{}", "name": "Books"},
+        "response_body": json.dumps({"id": 1, "name": "Books"}),
+    }]
+    adapters = headlessify.synthesize_actions_from_trace(trace)
+    assert "shop.test" in adapters
+    actions = adapters["shop.test"]["actions"]
+    assert actions and all(spec["side_effect"] == "write" for spec in actions.values())
+
+
+def test_reserved_auto_action_name_never_reselects_downloader(tmp_path, monkeypatch):
+    # Bug 2 (re-review): a GET action named "auto" must not trigger select_default_read_action
+    # and dispatch a different verified file downloader.
+    monkeypatch.setenv("FMU_SITES_DIR", str(tmp_path))
+    adapter = {
+        "site": "shop",
+        "domain": "shop.test",
+        "actions": {
+            "auto": {
+                "trigger": {"url": "https://shop.test/items/{id}"},
+                "side_effect": "read",
+                "tier": "http",
+                "args": {"id": {"required": True}},
+                "request": {"method": "GET", "url": "https://api.shop.test/items/{{id}}"},
+            },
+            "download": {
+                "side_effect": "read",
+                "verified": True,
+                "tier": "http",
+                "args": {"out_dir": {"default": str(tmp_path)}},
+                "request": {"method": "GET", "url": "https://api.shop.test/export.zip"},
+                "response": {"format": "file"},
+            },
+        },
+    }
+    (tmp_path / "shop.json").write_text(json.dumps(adapter))
+    assert match_zero_tab_read(URL, [adapter]) is None
+    dl_mock = Mock(side_effect=AssertionError("downloader must not be called"))
+    monkeypatch.setattr("fmu.site_media.download_file_tier1", dl_mock)
+    fetch = Mock(return_value={"status": 200, "json": {"ok": True}})
+    monkeypatch.setattr(headlessify, "execute_http_tier1", fetch)
+    monkeypatch.setattr(headlessify, "_enforce_rate_limit", Mock())
+    res = headlessify.run_site_action("shop", "auto", {"id": "45"}, exact_action=True)
+    assert res["ok"] is True and res["action"] == "auto"
+    dl_mock.assert_not_called()
+
+
+def test_rendered_json_scalar_overflow_caches_typed_python_scalars(tmp_path, monkeypatch):
+    # Bug 5 (re-review): number/boolean/null overflow caches exact typed scalars under resultId.
+    monkeypatch.setenv("FMU_HOME", str(tmp_path))
+    for raw, js_type, expected in [
+        ("12345", "number", 12345),
+        ("false", "boolean", False),
+        ("null", "null", None),
+    ]:
+        text, truncated = _format_eval_output_with_flag(raw, 2, js_type=js_type)
+        preview = json.loads(text)
+        assert truncated and preview["type"] == js_type
+        loaded = site_results.load_result(preview["resultId"])["data"]
+        assert type(loaded) is type(expected) and loaded == expected
 
 
 def test_waitfor_js_does_not_steal_following_eval_maxchars_and_json_stringify_stays_string(tmp_path, monkeypatch):

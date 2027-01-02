@@ -53,7 +53,7 @@ class LiteralHolePattern:
     def literal_weight(self) -> int:
         return sum(len(part) for part in self.literals)
 
-    def match(self, value: str, *, forbid_slash: bool = False) -> dict[str, str] | None:
+    def match(self, value: str, *, forbid_slash: bool = False, decode: bool = True) -> dict[str, str] | None:
         """Match `value` against literal fragments in O(len(value)) time."""
         if not self.holes:
             return {} if value == self.literals[0] else None
@@ -85,9 +85,10 @@ class LiteralHolePattern:
             captured = value[pos:end]
             if not captured or (forbid_slash and "/" in captured):
                 return None
-            if hole in extracted and extracted[hole] != captured:
+            val = unquote(captured) if decode else captured
+            if hole in extracted and extracted[hole] != val:
                 return None
-            extracted[hole] = unquote(captured)
+            extracted[hole] = val
             pos = end + len(next_lit)
 
         return extracted if pos == len(value) else None
@@ -165,7 +166,7 @@ class UrlTemplate:
                 if not qpat.holes:
                     return None
                 continue
-            qmatched = qpat.match(actual_q[qk])
+            qmatched = qpat.match(actual_q[qk], decode=False)
             if qmatched is None:
                 return None
             for k, v in qmatched.items():
@@ -304,6 +305,8 @@ def match_zero_tab_read(url: str, adapters: list[dict[str, Any]]) -> UrlMatch | 
     has_dup_query = len(target_q) != len(target_q_keys)
     by_site = {ad["site"]: ad for ad in adapters if ad.get("site") and ad.get("domain")}
     for hit in match_url(url, list(by_site.values())):
+        if not hit.action or hit.action == "auto":
+            continue
         spec = by_site[hit.site]["actions"][hit.action]
         request = spec.get("request")
         if not isinstance(request, dict) or not request.get("url"):
@@ -336,8 +339,11 @@ def match_zero_tab_read(url: str, adapters: list[dict[str, Any]]) -> UrlMatch | 
         ):
             continue
         try:
-            method, _req_url, _headers, body, _merged = _build_request_url_and_payload(spec, hit.args)
+            method, req_url, _headers, body, _merged = _build_request_url_and_payload(spec, hit.args)
         except ValueError:
+            continue
+        # Decline if the executor left any template placeholder unresolved (e.g. single-brace {page}).
+        if LiteralHolePattern.compile(unquote(req_url)).holes:
             continue
         if _classify_side_effect(method, body) != "read":
             continue

@@ -373,16 +373,21 @@ def _cap_eval(
 
     from fmu.site_results import store_result
 
-    # Only decode rendered JSON when the runtime reported an object/array JS value;
+    # Only decode rendered JSON when the runtime reported a non-string JS value;
     # never guess structured type from serialized string text.
-    if rendered and js_type in ("object", "array"):
+    if rendered and js_type in ("object", "array", "boolean", "number", "null"):
         try:
             parsed = json.loads(raw)
         except (ValueError, RecursionError):
             parsed = raw
-        if (js_type == "object" and isinstance(parsed, dict)) or (
-            js_type == "array" and isinstance(parsed, list)
-        ):
+        expected: Any = {
+            "object": dict,
+            "array": list,
+            "boolean": bool,
+            "number": (int, float),
+            "null": type(None),
+        }[js_type]
+        if isinstance(parsed, expected) and not (js_type == "number" and isinstance(parsed, bool)):
             val = parsed
     if rendered and js_type in ("boolean", "number", "null"):
         kind = js_type

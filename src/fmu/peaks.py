@@ -13,7 +13,8 @@ import threading
 import time
 
 from .sessions import _libproc
-from .telemetry import peak_counts
+from .telemetry import peak_counts, peak_tabs
+from playwright.sync_api import Error as PlaywrightError
 
 _INTERVAL = 2
 _TTL = 300
@@ -46,6 +47,29 @@ def _tree(driver, birth):
     return clocks
 
 
+def _gpu_processes(browser, keys):
+    # Ask only our owned browser for process types. Intersect with Darwin
+    # birth identities, never inspect command lines or attach to user Chrome.
+    if not keys or not getattr(browser, "_raw_browser", None) or browser._is_cdp_chrome:
+        return set()
+
+    def read():
+        if browser._raw_browser is None or browser._is_cdp_chrome:
+            return set()
+        cdp = browser._raw_browser.new_browser_cdp_session()
+        try:
+            rows = cdp.send("SystemInfo.getProcessInfo")["processInfo"]
+            return {row["id"] for row in rows if row["type"].lower() == "gpu"}
+        finally:
+            cdp.detach()
+
+    try:
+        ids = browser._run_sync(read, start_timeout=0.05)
+    except (RuntimeError, PlaywrightError):
+        return set()  # Shutdown or a closed browser has no verifiable process role.
+    return {k for k in keys if ids and k[0] in ids}
+
+
 class Peaks:
     def __init__(self):
         self.windows = deque(maxlen=_TTL // _INTERVAL)
@@ -59,48 +83,57 @@ class Peaks:
         key = object()
         start = time.monotonic()
         token = peak_counts.set(counts)
+        tabs = {}
+        tab_token = peak_tabs.set(tabs)
         with self.lock:
-            self.active[key] = start, counts
+            self.active[key] = start, counts, tabs
         try:
             yield
         finally:
             peak_counts.reset(token)
+            peak_tabs.reset(tab_token)
             with self.lock:
                 if self.active.pop(key, None) is not None:
-                    self.finished.append((start, time.monotonic(), key, dict(counts)))
+                    self.finished.append((start, time.monotonic(), key, dict(counts), dict(tabs)))
 
     def sample(self, browser, stop):
         start = time.monotonic()
         start_us = time.time_ns() // 1000
         cpu = time.process_time()
         prev = _tree(browser._pw_driver_pid, browser._pw_driver_start)
+        gpu = set()
         while not stop.wait(_INTERVAL):
             cur = _tree(browser._pw_driver_pid, browser._pw_driver_start)
             daemon = time.process_time()
             matched = cur.keys() & prev.keys()
-            deltas = [cur[k] - prev[k] for k in matched]
+            deltas = {k: cur[k] - prev[k] for k in matched}
             # A new process can spend its entire startup in one interval. Only
             # count from zero for a verified birth inside the sampled window.
-            born = [cur[k] for k in cur.keys() - prev.keys() if k[1] * 1_000_000 + k[2] >= start_us]
-            deltas.extend(born)
+            born = {k: cur[k] for k in cur.keys() - prev.keys() if k[1] * 1_000_000 + k[2] >= start_us}
+            deltas.update(born)
+            if not gpu or cur.keys() != prev.keys():
+                gpu = _gpu_processes(browser, cur.keys())
+            gpu_ticks = [deltas[k] for k in gpu & deltas.keys()]
             start_us = time.time_ns() // 1000
             with self.lock:
                 end = time.monotonic()
                 jobs = [
-                    {"id": key, "durationMs": round((finish - begin) * 1000), "ops": ops}
-                    for begin, finish, key, ops in self.finished if end - begin < _TTL
+                    {"id": key, "durationMs": round((finish - begin) * 1000), "ops": ops, "tabs": tabs}
+                    for begin, finish, key, ops, tabs in self.finished if end - begin < _TTL
                 ]
                 self.finished.clear()
-                for key, (begin, counts) in list(self.active.items()):
+                for key, (begin, counts, tabs) in list(self.active.items()):
                     if end - begin >= _TTL:
                         del self.active[key]
                     else:
-                        jobs.append({"id": key, "runningMs": round((end - begin) * 1000), "ops": dict(counts)})
+                        jobs.append({"id": key, "runningMs": round((end - begin) * 1000), "ops": dict(counts), "tabs": dict(tabs)})
                 self.windows.append((start, end, {
                     "wallMs": round((end - start) * 1000),
                     "daemonCpuMs": round((daemon - cpu) * 1000, 2),
-                    "playwrightCpuMs": round(sum(deltas) * _TICK_MS, 2),
-                    "maxProcessCpuMs": round(max(deltas, default=0) * _TICK_MS, 2),
+                    "playwrightCpuMs": round(sum(deltas.values()) * _TICK_MS, 2),
+                    "maxProcessCpuMs": round(max(deltas.values(), default=0) * _TICK_MS, 2),
+                    "gpuProcessCpuMs": round(sum(gpu_ticks) * _TICK_MS, 2) if gpu_ticks else None,
+                    "attribution": "window-overlap-only",
                     "matched": len(matched), "born": len(born), "jobs": jobs,
                 }))
             prev, cpu, start = cur, daemon, end
@@ -114,5 +147,11 @@ class Peaks:
         # Correlation is only possible within this response, never across reports.
         ids = {}
         for row in rows[:10]:
-            row["jobs"] = [dict(job, id=ids.setdefault(job["id"], os.urandom(8).hex())) for job in row["jobs"]]
+            row["jobs"] = [
+                dict(job, id=ids.setdefault(job["id"], os.urandom(8).hex()),
+                     tabs=[{"id": ids.setdefault(key, os.urandom(8).hex()), "bridge": bridge,
+                            "taskId": ids.setdefault(task, os.urandom(8).hex()) if task is not None else None}
+                           for key, (bridge, task) in job["tabs"].items()])
+                for job in row["jobs"]
+            ]
         return rows[:10]

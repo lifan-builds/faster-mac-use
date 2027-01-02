@@ -15,6 +15,7 @@ import {
   tabNavGenerations,
   isTabInFlight,
   navigatingTabIds,
+  navigationFailures,
   recycleChecks,
   extState,
   bumpTabNavGeneration,
@@ -94,6 +95,24 @@ export async function finishTabRecycle(id, { tabId, token, accepted }) {
     continuations.set(claim, { sessionId, token, owner: claim.owner });
   } else if (attached && !isTabInFlight(tabId)) await detachDebugger(tabId);
   return { id, result: { bound } };
+}
+
+async function navigationResponse(tabId) {
+  const failure = navigationFailures.get(tabId);
+  navigationFailures.delete(tabId);
+  if (!failure?.committed) return {};
+  const { status, headers } = failure;
+  let challenge = false;
+  if (status === 403 && chrome.scripting) {
+    // An Akamai denial can have only a reference number. Never forward body text.
+    const [frame] = await chrome.scripting.executeScript({
+      target: { tabId, frameIds: [0] },
+      func: () => /access denied.*reference\s*#[\da-f.]+|_Incapsula_Resource|cdn-cgi\/challenge-platform/is
+        .test(document.documentElement.outerHTML.slice(0, 16384))
+    });
+    challenge = frame?.result === true;
+  }
+  return { navigationResponse: { status, headers, challenge } };
 }
 
 export async function handleCreateBrowserTab(id, params, runSubRpc) {
@@ -524,7 +543,7 @@ export async function handleCreateBrowserTab(id, params, runSubRpc) {
       const preAttachForDownload = Boolean(
         navUrl
         && navUrl !== "about:blank"
-        && looksLikeDirectDownloadUrl(navUrl)
+        && (params.monitorNavigation || looksLikeDirectDownloadUrl(navUrl))
         && params.focusEmulation !== false
         && chrome.tabs
         && typeof chrome.tabs.update === "function"
@@ -617,6 +636,7 @@ export async function handleCreateBrowserTab(id, params, runSubRpc) {
     if (screencastStartedTabId === tab.id) screencastStartedTabId = null;
     stopLiveScreencast(tab.id);
     const response = await finalizeCreateTabResult({
+      ...await navigationResponse(tab.id),
       tabId: tab.id,
       windowId: effectiveWinId,
       groupId,
@@ -701,6 +721,7 @@ export async function handleNavigate(id, params) {
       startLiveScreencast(tabId);
     }
     recycleChecks.get(tabId)?.();
+    navigationFailures.delete(tabId);
     await chrome.tabs.update(tabId, { url: navUrl, active: false });
     if (navUrl && navUrl !== "about:blank") {
       await waitForTabLoad(tabId, timeoutMs, navUrl, prevUrl);
@@ -726,7 +747,7 @@ export async function handleNavigate(id, params) {
     if (!skipPreview) {
       scheduleAsyncPreviewPush(tabId);
     }
-    return { id, result: { tabId, url: finalUrl, title: tabTitle } };
+    return { id, result: { tabId, url: finalUrl, title: tabTitle, ...await navigationResponse(tabId) } };
   } finally {
     if (screencastStarted) stopLiveScreencast(tabId);
     navigatingTabIds.delete(tabId);

@@ -12,7 +12,7 @@ from zipfile import ZipFile, ZipInfo
 ROOT = Path(__file__).resolve().parents[1]
 MODULES = (
     "autofill", "cdp_input", "debugger", "downloads", "eval_upload", "execute_batch",
-    "network", "rpc_tabs", "screencast", "state", "tab_claims",
+    "fill_document", "network", "rpc_tabs", "screencast", "state", "tab_claims",
 )
 ICON_SIZES = (16, 48, 128)
 

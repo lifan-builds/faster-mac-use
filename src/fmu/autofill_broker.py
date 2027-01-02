@@ -90,3 +90,20 @@ class Reflections:
             if parts:
                 data = "".join([*parts, data[start:]])
         return data
+
+
+def delivery_values(fields: dict[str, str], names: list[str], deferred: list[str]) -> list[str]:
+    if deferred:
+        if (not set(deferred) <= {"username", "password"}
+                or not set(names).issubset(set(fields))
+                or (set(names) | set(deferred)) != set(fields)
+                or not all(fields[n] for n in names)):
+            raise RuntimeError("Unexpected Agent Autofill fields")
+    elif set(fields) != set(names) or not all(fields.values()):
+        raise RuntimeError("Unexpected Agent Autofill fields")
+    split = names.count("code") > 1
+    if split and names.count("code") != len(fields["code"]):
+        raise RuntimeError("Verification code does not fit the selected inputs")
+    digits = iter(fields.get("code", ""))
+    values = [next(digits) if split and name == "code" else fields[name] for name in names]
+    return values

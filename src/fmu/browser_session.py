@@ -13,6 +13,7 @@ import time
 from typing import Any, TYPE_CHECKING
 
 from fmu import browser_cdp as _browser_cdp
+from fmu.telemetry import observe_tab
 from fmu.browser_cdp import (
     evaluate_page,
     _BROWSER_OPS_ERRORS,
@@ -99,6 +100,8 @@ class BrowserTabSession:
         self._intended_url = last_url
         self.last_title = last_title
         self.is_extension = is_extension
+        self.peak_token = object()
+        observe_tab(self.peak_token, is_extension)
         now = time.time()
         self.created_at: float = now
         self.last_used_at: float = now
@@ -142,6 +145,7 @@ class BrowserTabSession:
                 pass
 
     def touch(self, now: float | None = None) -> None:
+        observe_tab(self.peak_token, self.is_extension)
         self.last_used_at = time.time() if now is None else float(now)
 
     def record_diagnostic(
@@ -285,6 +289,16 @@ class BrowserTabSession:
         except Exception:
             self._runtime_ensured = False
             self._ocr_checked = False
+
+    def navigate(self, url: str) -> None:
+        pacer = self._engine.navigation
+        pacer.before(url)
+        response = self._raw_page.goto(url, wait_until="domcontentloaded", timeout=15000)
+        if self.is_extension:
+            pacer.chrome_response(response)
+        elif response and response.status in (403, 429):
+            pacer.response(response.url, response.status, response.headers,
+                           response.text()[:16384] if response.status == 403 else "")
 
     def enable_background_focus_emulation(self) -> None:
         if self._focus_emulated:

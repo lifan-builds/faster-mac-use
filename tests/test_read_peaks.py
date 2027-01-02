@@ -103,11 +103,18 @@ def test_anonymous_windows_match_only_same_process_and_expire(monkeypatch):
     sampler = peaks.Peaks()
     browser = SimpleNamespace(_pw_driver_pid=1, _pw_driver_start=1)
     canary = "https://private.invalid/title?otp=123456#secret"
+    from fmu.request import orca_context_var
+
+    tab = object()
+    context = orca_context_var.set({"dispatchId": canary})
+
     def tick(interval):
         if clock.return_value == 104:
             return True
         if clock.return_value == 102:
             with pytest.raises(ValueError), sampler.request():
+                telemetry.observe_tab(tab, False)
+                telemetry.observe_tab(object(), True)
                 telemetry.record_perf_event({"ops": ["text", "text", canary], "agent": canary,
                                              "target": canary, "errors": [canary]}, sync=True)
                 raise ValueError(canary)
@@ -115,7 +122,10 @@ def test_anonymous_windows_match_only_same_process_and_expire(monkeypatch):
         return False
     snapshots = [{(11, 2, 0): 0, (22, 7, 0): 0}, {(11, 2, 0): 100, (22, 8, 0): 9999, (33, 101, 0): 100}, {}]
     with patch.object(peaks, "_tree", side_effect=snapshots), patch.object(telemetry, "_append_line"), sampler.request():
-        sampler.sample(browser, SimpleNamespace(wait=tick))
+        telemetry.observe_tab(tab, False)
+        with patch.object(peaks, "_gpu_processes", return_value={(11, 2, 0), (22, 7, 0)}):
+            sampler.sample(browser, SimpleNamespace(wait=tick))
+    orca_context_var.reset(context)
     rows = sampler.report()
     assert canary not in json.dumps(rows)
     assert rows[0]["matched"] == rows[0]["born"] == 1 and rows[1]["matched"] == 0
@@ -123,6 +133,16 @@ def test_anonymous_windows_match_only_same_process_and_expire(monkeypatch):
     assert rows[1]["jobs"][0]["ops"] == {"text": 2, "other": 1}
     assert rows[1]["jobs"][0]["id"] != rows[0]["jobs"][0]["id"]
     assert rows[0]["jobs"][0]["id"] != sampler.report()[0]["jobs"][0]["id"]
-    assert telemetry.peak_counts.get() is None
+    assert telemetry.peak_counts.get() is telemetry.peak_tabs.get() is None
+    assert rows[0]["gpuProcessCpuMs"] == round(100 * peaks._TICK_MS, 2)
+    assert rows[1]["gpuProcessCpuMs"] is None
+    assert rows[1]["attribution"] == "window-overlap-only"
+    assert rows[1]["jobs"][0]["tabs"][0] == rows[0]["jobs"][0]["tabs"][0]
+    tabs = rows[1]["jobs"][0]["tabs"]
+    assert tabs[1]["bridge"] == "mv3"
+    assert tabs[0]["taskId"] and tabs[0]["taskId"] == tabs[1]["taskId"]
+    assert tabs[0]["taskId"] != sampler.report()[1]["jobs"][0]["tabs"][0]["taskId"]
+    assert rows[0]["jobs"][0]["tabs"] != sampler.report()[0]["jobs"][0]["tabs"]
+    assert all("gpuProcessCpuMs" not in job for row in rows for job in row["jobs"])
     clock.return_value += 300
     assert sampler.report() == []

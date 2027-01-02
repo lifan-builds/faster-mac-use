@@ -60,6 +60,17 @@ _writer_lock = threading.Lock()
 _pruned_dirs: set[str] = set()
 _telemetry_ctx = threading.local()
 peak_counts = ContextVar("peak_counts", default=None)
+peak_tabs = ContextVar("peak_tabs", default=None)
+
+
+def observe_tab(token: object, extension: bool) -> None:
+    tabs = peak_tabs.get()
+    if tabs is not None:
+        from .request import orca_context_var
+
+        # Retain only a process-local correlation key, never the dispatch or caller.
+        dispatch = (orca_context_var.get() or {}).get("dispatchId")
+        tabs[token] = ("mv3" if extension else "playwright", hash(dispatch) if dispatch else None)
 
 
 _UNSET = object()

@@ -289,3 +289,54 @@ def test_native_agent_autofill_broker(client, monkeypatch):
         streams = proc.communicate(timeout=4)
     observed = output.encode() + b"".join(streams)
     assert not any(v.encode() in observed for v in [*client.expected.values(), issued["handle"]])
+
+
+def test_isolated_private_broker_delivery_and_document_replacement(broker, monkeypatch):
+    import asyncio
+    from playwright.async_api import Error, async_playwright
+    from fmu import isolated_chrome as isolated
+    from fmu.browser_engine import headless_executable
+
+    async def exercise():
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch(executable_path=headless_executable())
+            page = await browser.new_page()
+            await page.route("**/*", lambda route: route.fulfill(content_type="text/html", body="""
+              <form><input autocomplete="username" type="email"><input type="password"></form>"""))
+            await page.goto(ORIGIN)
+            step = {"op": "autofill", **broker.envelope}
+            request = dict(id="context", op="act", target="original", origin=ORIGIN, steps=[step])
+
+            mask = autofill_broker.Reflections()
+
+            async def run(**updates):
+                return await isolated._act(page, {**request, **updates}, "original", None, mask)
+
+            for mismatch in ({"target": "other"}, {"origin": ORIGIN + "0"},
+                             {"steps": [dict(step, profile="foreign")]},
+                             {"steps": [{"type": step["handle"]}]}):
+                with pytest.raises(ValueError):
+                    await run(**mismatch)
+            assert broker.attempts == 0
+            result = await run()
+            assert result == {"filled": 2}
+            echo = await run(steps=[{"eval": "document.querySelector('input').value"}])
+            assert "[redacted]" in str(echo) and not any(value in str(echo) for value in broker.values.values())
+            assert await page.locator("input").evaluate_all("els => els.map(e => e.value)") == list(broker.values.values())
+            with pytest.raises(RuntimeError, match="already used"):
+                await run()
+            assert broker.attempts == 2
+
+            loop = asyncio.get_running_loop()
+
+            def replace(*args):
+                asyncio.run_coroutine_threadsafe(page.reload(), loop).result(timeout=5)
+                return broker.values
+
+            monkeypatch.setattr(isolated, "redeem", replace)
+            with pytest.raises(Error):
+                await run()
+            assert await page.locator("input").evaluate_all("els => els.every(e => !e.value)")
+            await browser.close()
+
+    asyncio.run(exercise())

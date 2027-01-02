@@ -570,11 +570,8 @@ def test_p1_4_two_step_partial_autofill_and_select_username():
         )
         tab = rt.cua.createBrowserTab("headless", html_doc)
         tab.flush()
-        af_js = (Path(__file__).resolve().parents[1] / "extension" / "lib" / "autofill.js").read_text(encoding="utf-8")
-        # Extract fillDocument function body and run against live DOM in headless tab
-        fn_start = af_js.index("function fillDocument(")
-        fn_end = af_js.index("\nexport async function handleAutofill")
-        fill_fn_src = af_js[fn_start:fn_end]
+        af_js = (Path(__file__).resolve().parents[1] / "extension" / "lib" / "fill_document.js").read_text(encoding="utf-8")
+        fill_fn_src = af_js.replace("export default ", "")
         ok = tab.evalValue(f"""(() => {{
           {fill_fn_src}
           const plan = window.__fmu.prepareAutofill({{ selector: '', chromeTabId: 1, documentId: 'd1' }});

@@ -31,7 +31,9 @@ def verify(cli: str):
             elif self.path in ("/check/a", "/check/b"):
                 checks.append(self.headers.get("Cookie") == f"fixture={self.path[-1]}")
             self.end_headers()
-            self.wfile.write(b"<!doctype html><title>FMU isolation test</title>Local test")
+            self.wfile.write(b"""<!doctype html><title>FMU isolation test</title>
+              <input id="field"><button onclick="document.title=document.querySelector('input').value">OK</button>
+              <div id="ready"></div>""")
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as http, ExitStack() as cleanup:
         threading.Thread(target=http.serve_forever, daemon=True).start()
@@ -41,9 +43,9 @@ def verify(cli: str):
         cleanup.enter_context(guard)
         owned = {}
 
-        def call(op, *args, expected=0):
+        def call(op, *args, expected=0, data=None):
             proc = subprocess.run([cli, "isolated", op, *args], capture_output=True,
-                                  timeout=65, text=True)
+                                  timeout=65, text=True, input=json.dumps(data) if data else None)
             print(op, "exit", proc.returncode, flush=True)
             assert proc.returncode == expected, op
             if expected:
@@ -76,6 +78,15 @@ def verify(cli: str):
             assert result["kept"]
         a, b = owned["a"]["id"], owned["b"]["id"]
         assert a != b and owned["a"]["targetId"] != owned["b"]["targetId"]
+        binding = dict(id=a, origin=origin, target=owned["a"]["targetId"])
+        steps = [{"op": "type", "target": "#field", "value": "fixture"}, {"click": "button"},
+                 {"op": "waitFor", "js": "document.title === 'fixture'", "required": True, "timeoutMs": 500}]
+        call("act", data=dict(binding, steps=steps, id=b), expected=1)
+        call("act", data=dict(binding, steps=steps, origin=origin + ".invalid"), expected=1)
+        check("a", call("act", data=dict(binding, steps=[{"navigate": origin + "/form"}])))
+        result = call("act", data=dict(binding, steps=steps))
+        assert result["completed"] == len(steps) and "fixture" not in str(result)
+        check("a", result)
         call("attach", "0" * 32, expected=1)
         call("attach", a[:10], expected=2)
         call("close", a, b, expected=2)

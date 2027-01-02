@@ -21,6 +21,7 @@ from urllib.parse import urlparse
 from typing import Any, Callable, Iterator
 
 from fmu.autofill_extract import normalize_target_origin
+from fmu.navigation import Cooldown, NavigationPacer
 from fmu.prefs import get_tab_cleanup_policy
 from fmu.request import FORM_ORIGIN_KEYS, has_form_steps, listener_deadline, requires_form_target, step_wait_ms, upload_paths, validate_execution, visual_request
 from fmu.sessions import SessionRegistry, proc_info
@@ -431,6 +432,7 @@ class BrowserEngine:
     bounds_agents: set[str] | frozenset[str] = frozenset()
 
     def __init__(self) -> None:
+        self.navigation = NavigationPacer()
         self._pw: Any = None
         self._pw_driver_pid: int | None = None
         self._pw_driver_start: int | None = None
@@ -1617,7 +1619,7 @@ class BrowserEngine:
                 ):
                     norm_u = _normalize_nav_url(url)
                     if sess._raw_page.url != norm_u:
-                        sess._raw_page.goto(norm_u, wait_until="domcontentloaded", timeout=15000)
+                        sess.navigate(norm_u)
                         sess.last_url = str(getattr(sess._raw_page, "url", "") or norm_u)
                         self._tab_last_urls[tid] = sess.last_url
                         sess._focus_emulated = False
@@ -1698,6 +1700,8 @@ class BrowserEngine:
                     ):
                         rpc_params["runtimeJs"] = IN_PAGE_RUNTIME_JS
                     create_timeout = max(24.0, step_wait_s + 20.0)
+                if chrome_tab_id is None and self.navigation.before(effective_url):
+                    rpc_params["monitorNavigation"] = True
                 t_create_rpc0 = time.perf_counter()
                 ext_res = self._ext_bridge.call_rpc("createBrowserTab", rpc_params, timeout=create_timeout)
                 create_rpc_ms = (time.perf_counter() - t_create_rpc0) * 1000.0
@@ -1826,8 +1830,11 @@ class BrowserEngine:
                     sess._prefetched_batch_error = ext_res.get("batchError") or "Missing form batch result"
                 elif ext_res.get("batchError") and "No runtimeJs available" not in ext_res["batchError"]:
                     sess._prefetched_batch_error = ext_res["batchError"]
+                self.navigation.chrome_response(ext_res)
                 sess.ensure_runtime()
                 return sess
+            except Cooldown:
+                raise
             except _RPC_OR_IO_ERRORS as exc:
                 if (
                     str(exc).startswith(("Tab reuse interrupted", CREATE_OUTCOME_UNKNOWN))
@@ -1876,7 +1883,7 @@ class BrowserEngine:
                 self._headless_empty_since = None
 
             if norm_eff_url and norm_eff_url != "about:blank":
-                page.goto(norm_eff_url, wait_until="domcontentloaded", timeout=15000)
+                pw_sess.navigate(norm_eff_url)
                 pw_sess.last_url = page.url or norm_eff_url
                 with self._state_lock:
                     self._tab_last_urls[tid] = pw_sess.last_url
@@ -4703,11 +4710,12 @@ class BrowserEngine:
                 ):
                     norm_u = _normalize_nav_url(url)
                     if norm_u != sess._raw_page.url:
-                        sess._raw_page.goto(norm_u, wait_until="domcontentloaded", timeout=15000)
+                        sess.navigate(norm_u)
                         sess.last_url = str(getattr(sess._raw_page, "url", "") or norm_u)
                         self._tab_last_urls[tab_id] = sess.last_url
                         sess._focus_emulated = False
                         sess._runtime_ensured = False
+            sess.touch()
             t_att_ms = (time.perf_counter() - t0) * 1000.0
             with sess._exec_lock:
                 sess.enable_background_focus_emulation()
@@ -5304,7 +5312,7 @@ class BrowserEngine:
         targets: list[dict[str, str]], handle: str, *, deferred_fields: list[str] | None = None,
     ) -> str:
         """One attempt on an existing MV3 document, outside batch replay and recording."""
-        from fmu.autofill_broker import redeem
+        from fmu.autofill_broker import delivery_values, redeem
         from fmu.autofill_extract import normalize_target_origin
 
         sess = self._tabs.get(session)
@@ -5334,19 +5342,7 @@ class BrowserEngine:
             check_tab()
             names = [t["field"] for t in targets]
             deferred = [str(f) for f in (deferred_fields or []) if f]
-            if deferred:
-                if (not set(deferred) <= {"username", "password"}
-                        or not set(names).issubset(set(fields))
-                        or (set(names) | set(deferred)) != set(fields)
-                        or not all(fields[n] for n in names)):
-                    raise RuntimeError("Unexpected Agent Autofill fields")
-            elif set(fields) != set(names) or not all(fields.values()):
-                raise RuntimeError("Unexpected Agent Autofill fields")
-            split = names.count("code") > 1
-            if split and names.count("code") != len(fields["code"]):
-                raise RuntimeError("Verification code does not fit the selected inputs")
-            digits = iter(fields.get("code", ""))
-            values = [next(digits) if split and name == "code" else fields[name] for name in names]
+            values = delivery_values(fields, names, deferred)
             try:
                 result = self._ext_bridge.call_rpc(
                     "autofill", {**params, "values": values},
@@ -6092,7 +6088,7 @@ class BrowserEngine:
                     norm_u = _normalize_nav_url(url)
                     if norm_u != sess._raw_page.url:
                         sess._intended_url = norm_u
-                        sess._raw_page.goto(norm_u, wait_until="domcontentloaded", timeout=15000)
+                        sess.navigate(norm_u)
                         sess.last_url = str(getattr(sess._raw_page, "url", "") or norm_u)
                         self._tab_last_urls[tab_id] = sess.last_url
                         sess._focus_emulated = False
@@ -6564,7 +6560,7 @@ class BrowserEngine:
                         if not sess.is_extension and not self._is_cdp_chrome and mode == "chrome" and self._is_external_url(nav_url):
                             self._should_use_extension_bridge(mode, require_extension=require_ext, url=nav_url)
                         sess._intended_url = nav_url
-                        sess._raw_page.goto(nav_url, wait_until="domcontentloaded", timeout=15000)
+                        sess.navigate(nav_url)
                         sess.last_url = str(getattr(sess._raw_page, "url", "") or nav_url)
                         self._tab_last_urls[tab_id] = sess.last_url
                         sess._focus_emulated = False

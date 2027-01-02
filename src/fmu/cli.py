@@ -755,8 +755,11 @@ Site2CLI (0-tab)
 
 Browser & Chrome
   fmu open URL [--headless | --chrome]   Open a background tab (headless by default)
+  FMU_NAV_INTERVALS       JSON host-to-seconds overrides, e.g. {"hilton.com":3,"att.com":0}
+                          Defaults to 2.5s per host under hilton.com, dell.com and att.com.
   fmu isolated create URL              Start a background Chrome window with a disposable profile
   fmu isolated attach ID [--goto URL]  Check or navigate the original isolated tab
+  fmu isolated act                     Run tab steps on a kept profile via private JSON stdin
   fmu isolated chat --help             Inspect or control a kept chat using private stdin
   fmu isolated keep ID | close ID      Keep for handoff or dispose of that Chrome profile
   fmu snapshot [-i]       Show the tab's @uids (alias: snap, -i for controls only)
@@ -799,7 +802,7 @@ Setup & Diagnostics
   fmu report-issue ...    Draft or submit a sanitized GitHub issue (--category --title --description [--confirmed-by-user] [--json])
   fmu update [flags]      Check for updates or upgrade fmu and resync installed skills/plugins (--check|--json|--no-setup)
   fmu --status [--json]   Show macOS menu bar, daemon & update status
-  fmu --peaks             Top ten CPU windows in the last five minutes (local RAM, request overlap only)
+  fmu --peaks             Top CPU windows, including GPU-process CPU and anonymous task/tab overlap (5 min)
   fmu --perf [days]       Summarize recent fmu performance & error logs (~/.fmu/logs)
   fmu --perf --clear      Remove all recorded fmu session/perf logs (~/.fmu/logs/perf-*.jsonl)
   fmu --reset             Reset warm browser & macOS AX daemon state

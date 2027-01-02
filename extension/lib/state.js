@@ -17,6 +17,7 @@ export const STRICT_CSP_HOSTS_KEY = "fmuStrictCspHosts";
 export const strictCspHosts = new Set();
 export const attachingDebuggers = new Map();
 export const pendingNetRequests = new Map();
+export const navigationFailures = new Map();
 export const capturingNetworkTabs = new Map();
 export const cdpEventTabs = new Set();
 export const capturePendingRequests = new Map();

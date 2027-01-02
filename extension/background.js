@@ -29,6 +29,7 @@ import {
   fetchEnabledTabs,
   closingTabIds,
   navigatingTabIds,
+  navigationFailures,
   recentlyActivatedTabIds,
   pendingBridgeAcks,
   extState,
@@ -143,6 +144,7 @@ chrome.tabs.onRemoved.addListener(tabId => {
   clearAgentTabDownloadState(tabId);
   fmuGroupingUntil.delete(Number(tabId));
   pendingGroupChecks.delete(tabId);
+  navigationFailures.delete(tabId);
   recentlyActivatedTabIds.delete(Number(tabId));
   fmuRestoringTabIds.delete(Number(tabId));
   fmuSuppressTouchUntil.delete(Number(tabId));
@@ -568,6 +570,9 @@ if (chrome.debugger && chrome.debugger.onEvent && typeof chrome.debugger.onEvent
     if (method === "Page.frameNavigated") {
       if (params.frame && params.frame.url) {
         if (!params.frame.parentId) {
+          const failure = navigationFailures.get(tabId);
+          if (failure && failure.loaderId === params.frame.loaderId) failure.committed = true;
+          else navigationFailures.delete(tabId);
           rememberAgentTabUrl(tabId, params.frame.url);
         } else {
           rememberAgentFrameUrl(tabId, params.frame.url);
@@ -684,6 +689,15 @@ if (chrome.debugger && chrome.debugger.onEvent && typeof chrome.debugger.onEvent
       pendingNetRequests.delete(reqKey);
       const rType = String(params.type || (tracked && tracked.type) || "");
       const status = Number(params.response.status || 0);
+      if (rType === "Document" && params.loaderId && [403, 429].includes(status)) {
+        const headers = {};
+        for (const [name, value] of Object.entries(params.response.headers || {})) {
+          const key = name.toLowerCase();
+          if (["cf-mitigated", "x-amzn-waf-action", "retry-after"].includes(key)) headers[key] = value;
+          if (key === "x-datadome") headers[key] = "present";
+        }
+        navigationFailures.set(tabId, { loaderId: params.loaderId, status, headers });
+      }
       const u = String(params.response.url || (tracked && tracked.url) || "");
       const mimeType = String(params.response.mimeType || "");
       const verb = (tracked && tracked.method) || "GET";

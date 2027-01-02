@@ -350,6 +350,12 @@ def match_zero_tab_read(url: str, adapters: list[dict[str, Any]]) -> UrlMatch | 
             continue
         try:
             coerced_args = prepare_action_args(spec, hit.args)
+            if any(
+                k not in coerced_args
+                or (str(coerced_args[k]).lower() if isinstance(coerced_args[k], bool) else str(coerced_args[k])) != str(raw_val)
+                for k, raw_val in hit.args.items()
+            ):
+                continue
             method, req_url, _headers, body, _merged = _build_request_url_and_payload(spec, coerced_args)
         except ValueError:
             continue
@@ -357,10 +363,17 @@ def match_zero_tab_read(url: str, adapters: list[dict[str, Any]]) -> UrlMatch | 
         if LiteralHolePattern.compile(unquote(req_url)).holes:
             continue
         # For direct request matches (not explicit trigger mappings), reject any post-coercion
-        # query drift (e.g. leading-zero zip=02139 -> zip=2139) or extra/defaulted query pairs.
+        # scheme/host/path/query drift or extra/defaulted query pairs.
         if hit.template not in _trigger_url_templates(spec):
-            req_q = parse_qsl(urlparse(req_url).query, keep_blank_values=True)
-            if sorted(req_q) != sorted(target_q):
+            req_parsed = urlparse(req_url)
+            req_q = parse_qsl(req_parsed.query, keep_blank_values=True)
+            if (
+                req_parsed.scheme != target.scheme
+                or (req_parsed.hostname or "").lower() != (target.hostname or "").lower()
+                or req_parsed.port != target.port
+                or (req_parsed.path or "/") != (target.path or "/")
+                or sorted(req_q) != sorted(target_q)
+            ):
                 continue
         if _classify_side_effect(method, body) != "read":
             continue

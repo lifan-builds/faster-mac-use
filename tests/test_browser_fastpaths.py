@@ -447,7 +447,7 @@ def test_reserved_auto_action_name_never_reselects_downloader(tmp_path, monkeypa
     assert match_zero_tab_read(URL, [adapter]) is None
     dl_mock = Mock(side_effect=AssertionError("downloader must not be called"))
     monkeypatch.setattr("fmu.site_media.download_file_tier1", dl_mock)
-    fetch = Mock(return_value={"status": 200, "json": {"ok": True}})
+    fetch = Mock(return_value={"status": 200, "json": {"user": {"id": "123"}, "product": {"id": "123"}}})
     monkeypatch.setattr(headlessify, "execute_http_tier1", fetch)
     monkeypatch.setattr(headlessify, "_enforce_rate_limit", Mock())
     res = headlessify.run_site_action("shop", "auto", {"id": "45"}, exact_action=True)
@@ -693,6 +693,87 @@ def test_conservative_graphql_parser_rejects_dsl_and_preserves_valid_queries(tmp
             (tmp_path / "shop.test.json").write_text(json.dumps(adapter))
             assert engine.execute_batch({"url": f"https://shop.test/api/saved-searches-{idx}", "ephemeral": True}) == "browser"
         fetch.assert_not_called()
+    finally:
+        engine.shutdown()
+
+
+def test_compiled_path_and_trigger_leading_zero_coercion_declines_zero_tab_replay(tmp_path, monkeypatch):
+    # Path & trigger lossless-coercion invariant: leading-zero path params (/users/00123,
+    # /products/00123?sku=45678, trigger /items/00123) must decline zero-tab replay while
+    # canonical /users/123, /products/123?sku=45678, and /items/123 still take the fast path.
+    from fmu.site_compiler import compile_samples
+
+    monkeypatch.setenv("FMU_SITES_DIR", str(tmp_path))
+    events = [
+        {
+            "url": "https://shop.test/users/00123",
+            "method": "GET",
+            "status": 200,
+            "content_type": "application/json",
+            "response_body": json.dumps({"user": {"id": "00123"}}),
+        },
+        {
+            "url": "https://shop.test/users/456",
+            "method": "GET",
+            "status": 200,
+            "content_type": "application/json",
+            "response_body": json.dumps({"user": {"id": "456"}}),
+        },
+        {
+            "url": "https://shop.test/products/00123?sku=45678",
+            "method": "GET",
+            "status": 200,
+            "content_type": "application/json",
+            "response_body": json.dumps({"product": {"id": "00123", "sku": "45678"}}),
+        },
+        {
+            "url": "https://shop.test/products/789?sku=99999",
+            "method": "GET",
+            "status": 200,
+            "content_type": "application/json",
+            "response_body": json.dumps({"product": {"id": "789", "sku": "99999"}}),
+        },
+    ]
+    compiled = compile_samples(events, name="shop", url="https://shop.test/")["shop.test"]
+    # Also add an explicit trigger mapping onto a compiled int-coerced product endpoint.
+    prod_action = next(
+        spec for spec in compiled["actions"].values() if "/products/" in spec["request"]["url"]
+    )
+    prod_id_arg = next(k for k in prod_action["args"] if k != "sku")
+    compiled["actions"]["item_trigger"] = {
+        **prod_action,
+        "trigger": {"url": f"https://shop.test/items/{{{prod_id_arg}}}"},
+        "args": {prod_id_arg: prod_action["args"][prod_id_arg]},
+        "request": {"method": "GET", "url": f"https://shop.test/products/{{{{{prod_id_arg}}}}}"},
+    }
+    (tmp_path / "shop.json").write_text(json.dumps(compiled))
+
+    fetch = Mock(return_value={"status": 200, "json": {"user": {"id": "123"}, "product": {"id": "123"}}})
+    monkeypatch.setattr(headlessify, "execute_http_tier1", fetch)
+    monkeypatch.setattr(headlessify, "_enforce_rate_limit", Mock())
+    engine = BrowserEngine()
+    monkeypatch.setattr(engine, "_can_run_direct_mv3", Mock(return_value=True))
+    browser = Mock(return_value="browser")
+    monkeypatch.setattr(engine, "_execute_batch_with_retry", browser)
+    try:
+        for bad_url in (
+            "https://shop.test/users/00123",
+            "https://shop.test/products/00123?sku=45678",
+            "https://shop.test/items/00123",
+        ):
+            assert engine.execute_batch({"url": bad_url, "ephemeral": True}) == "browser"
+        fetch.assert_not_called()
+        assert browser.call_count == 3
+
+        # Positive controls: canonical values still take the zero-tab fast path cleanly.
+        for good_url, expected_req in (
+            ("https://shop.test/users/123", "https://shop.test/users/123"),
+            ("https://shop.test/products/123?sku=45678", "https://shop.test/products/123?sku=45678"),
+            ("https://shop.test/items/123", "https://shop.test/products/123"),
+        ):
+            res = json.loads(engine.execute_batch({"url": good_url, "ephemeral": True}))
+            assert res["tabsOpened"] == 0
+            assert fetch.call_args.args[0] == expected_req
     finally:
         engine.shutdown()
 

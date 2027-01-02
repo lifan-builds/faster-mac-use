@@ -2335,6 +2335,27 @@ IN_PAGE_RUNTIME_JS = r"""
     return Boolean(el && (!requireVisible || isVisible(el)));
   }
 
+  function hasSliderVerificationPrompt(frame) {
+    const doc = frame.contentDocument;
+    if (!doc?.body?.textContent.includes("向右滑动验证")) return false;
+    const outer = frame.getBoundingClientRect();
+    if (outer.bottom <= 0 || outer.right <= 0 || outer.top >= innerHeight || outer.left >= innerWidth) return false;
+    const visibility = { checkOpacity: true, checkVisibilityCSS: true };
+    if (!frame.checkVisibility(visibility)) return false;
+    const text = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
+    for (let node; (node = text.nextNode()); ) {
+      const prompt = node.data.trim();
+      if (!/^请?向右滑动验证$/.test(prompt) || !node.parentElement.checkVisibility(visibility)) continue;
+      if (!doc.body.innerText.split("\n").some(line => line.trim() === prompt)) continue;
+      const range = doc.createRange();
+      range.selectNodeContents(node);
+      const r = range.getBoundingClientRect();
+      if (r.width && r.height && r.bottom > 0 && r.top < frame.clientHeight
+          && r.right > 0 && r.left < frame.clientWidth) return true;
+    }
+    return false;
+  }
+
   function inspectCaptchaChallenge() {
     const host = String(location.hostname || "").toLowerCase();
     const path = String(location.pathname || "");
@@ -2393,6 +2414,7 @@ IN_PAGE_RUNTIME_JS = r"""
       const vis = isVisible(f);
       const rect = vis ? getEffectiveRect(f) : { width: 0, height: 0 };
       return {
+        frame: f,
         visible: vis,
         w: Number(rect.width || 0),
         h: Number(rect.height || 0),
@@ -2495,6 +2517,11 @@ IN_PAGE_RUNTIME_JS = r"""
       return makeResult("geetest", "geetest", "widget", {
         widget: geetestFrame ? "iframe" : "dom"
       });
+    }
+
+    // Compact verification bars need a rendered instruction, not just a slider or frame label.
+    if (frameRows.some(row => row.visible && row.w >= 140 && row.h >= 30 && hasSliderVerificationPrompt(row.frame))) {
+      return makeResult("slider_verification", "generic", "widget", { widget: "iframe" });
     }
 
     const genericFrame = frameRows.find(row => (
@@ -3130,8 +3157,8 @@ ${expr}
     let captchaHandoffDeadline = 0;
     let captchaHandoffStartedAt = 0;
     const captchaBlocks = (cap) => Boolean(cap && cap.detected && cap.humanRequired);
-    const beginCaptchaHandoff = () => {
-      if (!autoCaptchaHandoff) return false;
+    const beginCaptchaHandoff = (cap) => {
+      if (!autoCaptchaHandoff || cap.kind === "slider_verification") return false;
       if (captchaHandoffActive) return true;
       captchaHandoffActive = true;
       captchaHandoffStartedAt = performance.now();
@@ -3194,7 +3221,7 @@ ${expr}
         store.captchaLastClickAt = performance.now();
         return { captchaClick: clickTarget, captcha: capNow.detected ? capNow : null, elapsedMs: +(performance.now() - t0).toFixed(2), desc };
       }
-      if (!beginCaptchaHandoff()) {
+      if (!beginCaptchaHandoff(capNow)) {
         return { ok: false, botChallenge: initialChallenge, captcha: capNow.detected ? capNow : null, elapsedMs: +(performance.now() - t0).toFixed(2), desc };
       }
     }
@@ -3250,7 +3277,7 @@ ${expr}
       updateCaptchaHandoff();
       if (solverEscalationDue()) {
         const capDue = inspectCaptchaChallenge();
-        if (captchaBlocks(capDue)) {
+        if (captchaBlocks(capDue) && capDue.kind !== "slider_verification") {
           return { ok: false, captchaSolverNeeded: capDue, captcha: capDue, elapsedMs: +(performance.now() - t0).toFixed(2), desc };
         }
       }
@@ -3268,7 +3295,7 @@ ${expr}
           store.captchaLastClickAt = performance.now();
           return { captchaClick: clickTarget, captcha: capNow.detected ? capNow : null, elapsedMs: elapsedNow, desc };
         }
-        if (!beginCaptchaHandoff()) {
+        if (!beginCaptchaHandoff(capNow)) {
           return { ok: false, botChallenge: midChallenge, captcha: capNow.detected ? capNow : null, elapsedMs: elapsedNow, desc };
         }
       }
@@ -4757,6 +4784,10 @@ ${expr}
           if (wRes.botChallenge) {
             const capInfo = (wRes.captcha && typeof wRes.captcha === "object") ? wRes.captcha : null;
             escalations.push({ step: stepNum, reason: "bot_challenge", kind: wRes.botChallenge, captcha: capInfo });
+            if (wRes.botChallenge === "slider_verification" && !s.optional) {
+              errors.push(`step ${stepNum} (waitFor): CAPTCHA human handoff required. Ask the user to complete slider verification in the same tab, then resume with tab.waitForCaptchaClear(120000).`);
+              break;
+            }
             if (!s.optional) {
               const elapsedTxt = wRes.elapsedMs !== undefined ? `${wRes.elapsedMs}ms` : `${wRes.timeoutMs}ms`;
               const capWhere = `${location.host || location.hostname || "local-page"}${location.pathname}`;

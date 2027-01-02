@@ -6903,13 +6903,19 @@ class BrowserEngine:
                 if isinstance(st, dict)
             )
             if not has_wait_handoff_error and not explicit_captcha_status:
-                cap_host = str(captcha_info.get("host") or "local-page")
-                cap_path = str(captcha_info.get("path") or "")
-                captcha_handoff_line = (
-                    f"! captcha_handoff: {cap_kind} at {cap_host}{cap_path}; tab pinned for same-session solving — do not refresh, replace, or close it. "
-                    "Stay autonomous: run tab.solveCaptcha({timeoutMs:60000}) in this tab; reCAPTCHA grids come back as a screenshot to answer with tab.captchaTiles. "
-                    "Only if that fails, the user may finish it visibly in the pinned tab; resume with tab.waitForCaptchaClear(120000)."
-                )
+                if cap_kind == "slider_verification":
+                    captcha_handoff_line = (
+                        "! captcha_handoff: CAPTCHA human handoff required. Ask the user to complete slider verification "
+                        "in the same pinned tab, then resume with tab.waitForCaptchaClear(120000)."
+                    )
+                else:
+                    cap_host = str(captcha_info.get("host") or "local-page")
+                    cap_path = str(captcha_info.get("path") or "")
+                    captcha_handoff_line = (
+                        f"! captcha_handoff: {cap_kind} at {cap_host}{cap_path}; tab pinned for same-session solving — do not refresh, replace, or close it. "
+                        "Stay autonomous: run tab.solveCaptcha({timeoutMs:60000}) in this tab; reCAPTCHA grids come back as a screenshot to answer with tab.captchaTiles. "
+                        "Only if that fails, the user may finish it visibly in the pinned tab; resume with tab.waitForCaptchaClear(120000)."
+                    )
 
         canvases_found = res.get("canvases") if isinstance(res.get("canvases"), list) else []
         non_ocr_dom_count = max(0, int(res.get("count") or 0) - len(sess._last_ocr_items or []))

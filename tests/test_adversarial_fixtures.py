@@ -567,6 +567,45 @@ class TestAdversarialRedirectsAndStrictCsp(unittest.TestCase):
                     tab.requireWait({"js": "true"}, 500).evalValue("window.ran = 1")
         self.assertIsNone(tab.evalValue("window.ran"))
 
+    def test_short_verification_frame_requires_a_human(self) -> None:
+        frame = '<iframe width="354" height="34" frameborder="0" {} srcdoc=\'{}\'></iframe>'
+        prompt = "<span>向右滑动验证</span>"
+        controls = [
+            frame.format("", "<label>向右滑动<input type=range></label>"),
+            frame.format("hidden", prompt),
+            frame.format('style="position:absolute;left:-9999px"', prompt),
+            frame.format("sandbox", prompt),
+            frame.format('title="captcha"', "<input type=range>"),
+            frame.format("", '<div style="opacity:0">' + prompt + '</div>'),
+            frame.format("", '<div style="margin-top:90px">' + prompt + '</div>'),
+            frame.format("", f"如何使用{prompt}？"),
+        ]
+        srv, port = _start_route_server({
+            "/controls": {"body": "".join(controls)},
+            "/prompt": {"body": frame.format("", prompt)},
+        })
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        url = f"http://127.0.0.1:{port}"
+        tab = self.rt.cua.createBrowserTab("headless", url + "/controls")
+        for result in (tab.captchaStatus(), tab.inspectCaptcha()):
+            self.assertFalse(result["detected"])
+            self.assertFalse(result["humanRequired"])
+            self.assertNotIn("handoff", result)
+
+        tab.goto(url + "/prompt").diff()
+        for result in (tab.captchaStatus(), tab.inspectCaptcha()):
+            self.assertTrue(result["detected"])
+            self.assertTrue(result["humanRequired"])
+            self.assertEqual(result["action"], "solve_in_tab")
+            self.assertEqual(result["handoff"], {"required": True, "canResumeInSameTab": True})
+        snapshot = tab.snapshot()
+        blocked = tab.waitFor("ready", 250, captchaHandoff=True, captchaHandoffTimeoutMs=500).diff()
+        for output in (snapshot, blocked):
+            self.assertIn("CAPTCHA human handoff required", output)
+            self.assertIn("waitForCaptchaClear", output)
+            self.assertNotIn("solveCaptcha", output)
+
     def test_wait_for_visibility_across_light_and_shadow_dom(self) -> None:
         tab = self.rt.cua.createBrowserTab("headless")
         tab.evalValue("""() => {

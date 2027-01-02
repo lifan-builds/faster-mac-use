@@ -304,6 +304,7 @@ def match_zero_tab_read(url: str, adapters: list[dict[str, Any]]) -> UrlMatch | 
         _build_request_url_and_payload,
         _classify_side_effect,
         _effective_response_format,
+        prepare_action_args,
     )
 
     target = urlparse(url)
@@ -348,14 +349,15 @@ def match_zero_tab_read(url: str, adapters: list[dict[str, Any]]) -> UrlMatch | 
         ):
             continue
         try:
-            method, req_url, _headers, body, _merged = _build_request_url_and_payload(spec, hit.args)
+            coerced_args = prepare_action_args(spec, hit.args)
+            method, req_url, _headers, body, _merged = _build_request_url_and_payload(spec, coerced_args)
         except ValueError:
             continue
         # Decline if the executor left any template placeholder unresolved (e.g. single-brace {page}).
         if LiteralHolePattern.compile(unquote(req_url)).holes:
             continue
-        # For direct request matches (not explicit trigger mappings), reject extra/defaulted
-        # query pairs that were not present on the target URL.
+        # For direct request matches (not explicit trigger mappings), reject any post-coercion
+        # query drift (e.g. leading-zero zip=02139 -> zip=2139) or extra/defaulted query pairs.
         if hit.template not in _trigger_url_templates(spec):
             req_q = parse_qsl(urlparse(req_url).query, keep_blank_values=True)
             if sorted(req_q) != sorted(target_q):

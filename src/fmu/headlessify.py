@@ -962,25 +962,14 @@ def _derive_action_name(method: str, path_template: str, body: Any = None) -> st
 
 
 _GRAPHQL_BODY_KEYS = frozenset({"query", "operationName", "variables", "extensions"})
+_GRAPHQL_PUNCTS = frozenset("!$( ):=@[ ]{|}".replace(" ", ""))
 
 
-def _graphql_operations(doc: str) -> list[tuple[str, str | None]] | None:
-    """Return top-level GraphQL (kind, name) pairs, or None if unbalanced/malformed.
-
-    Each top-level operation (named or anonymous) + its selection set is counted once,
-    and every operation must have a non-empty selection set (rejecting bare `{}`).
-    """
+def _tokenize_graphql(doc: str) -> list[tuple[str, str]] | None:
+    """Tokenize a GraphQL executable document; return None on any invalid token."""
+    tokens: list[tuple[str, str]] = []
     n = len(doc)
     i = 0
-    brace_depth = 0
-    paren_depth = 0
-    ops: list[tuple[str, str | None]] = []
-    pending_op: str | None = None
-    awaiting_selection = False
-    in_fragment = False
-    selection_has_token = False
-    in_op_selection = False
-
     while i < n:
         ch = doc[i]
         if ch in " \t\r\n,":
@@ -990,111 +979,264 @@ def _graphql_operations(doc: str) -> list[tuple[str, str | None]] | None:
             while i < n and doc[i] != "\n":
                 i += 1
             continue
+        if ch == ".":
+            if doc[i : i + 3] == "...":
+                tokens.append(("SPREAD", "..."))
+                i += 3
+                continue
+            return None
+        if ch in _GRAPHQL_PUNCTS:
+            tokens.append((ch, ch))
+            i += 1
+            continue
         if ch == '"':
-            # String literals in GraphQL selection sets only occur inside argument parens.
-            if brace_depth > 0 and paren_depth == 0 and in_op_selection:
-                return None
             if doc[i : i + 3] == '"""':
+                start = i
                 i += 3
                 while i < n:
                     if doc[i : i + 3] == '"""' and doc[i - 1] != "\\":
                         i += 3
+                        tokens.append(("STRING", doc[start:i]))
                         break
                     i += 1
                 else:
                     return None
             else:
+                start = i
                 i += 1
                 while i < n:
                     if doc[i] == "\\":
+                        if i + 1 >= n:
+                            return None
                         i += 2
                         continue
+                    if doc[i] in "\r\n":
+                        return None
                     if doc[i] == '"':
                         i += 1
+                        tokens.append(("STRING", doc[start:i]))
                         break
                     i += 1
                 else:
                     return None
             continue
-        if ch == "{":
-            if brace_depth == 0 and paren_depth == 0:
-                if pending_op is not None:
-                    ops.append((pending_op, None))
-                    pending_op = None
-                    in_op_selection = True
-                    selection_has_token = False
-                elif awaiting_selection:
-                    awaiting_selection = False
-                    in_op_selection = True
-                    selection_has_token = False
-                elif in_fragment:
-                    in_fragment = False
-                    in_op_selection = False
-                else:
-                    # Require an explicit GraphQL operation keyword; reject bare `{ ... }` shorthand.
+        if ch == "-" or ch.isdigit():
+            start = i
+            if doc[i] == "-":
+                i += 1
+                if i >= n or not doc[i].isdigit():
                     return None
-            brace_depth += 1
-            i += 1
-            continue
-        if ch == "}":
-            brace_depth -= 1
-            if brace_depth < 0:
+            if doc[i] == "0":
+                i += 1
+                if i < n and doc[i].isdigit():
+                    return None
+            else:
+                while i < n and doc[i].isdigit():
+                    i += 1
+            if i < n and doc[i] == ".":
+                i += 1
+                if i >= n or not doc[i].isdigit():
+                    return None
+                while i < n and doc[i].isdigit():
+                    i += 1
+            if i < n and doc[i] in "eE":
+                i += 1
+                if i < n and doc[i] in "+-":
+                    i += 1
+                if i >= n or not doc[i].isdigit():
+                    return None
+                while i < n and doc[i].isdigit():
+                    i += 1
+            if i < n and (doc[i].isalpha() or doc[i] == "_" or doc[i] == "."):
                 return None
-            if brace_depth == 0 and in_op_selection:
-                if not selection_has_token:
-                    return None
-                in_op_selection = False
+            tokens.append(("NUMBER", doc[start:i]))
+            continue
+        if ch.isalpha() or ch == "_":
+            start = i
             i += 1
+            while i < n and (doc[i].isalnum() or doc[i] == "_"):
+                i += 1
+            tokens.append(("NAME", doc[start:i]))
             continue
-        if ch == "(":
-            if brace_depth == 0 and paren_depth == 0 and pending_op is not None:
-                ops.append((pending_op, None))
-                pending_op = None
-                awaiting_selection = True
-            paren_depth += 1
-            i += 1
-            continue
-        if ch == ")":
-            paren_depth -= 1
-            if paren_depth < 0:
-                return None
-            i += 1
-            continue
-        if brace_depth > 0:
-            if in_op_selection and (ch.isalpha() or ch == "_" or ch == "."):
-                selection_has_token = True
-            i += 1
-            continue
-        if paren_depth == 0 and (ch.isalpha() or ch == "_"):
-            j = i + 1
-            while j < n and (doc[j].isalnum() or doc[j] == "_"):
-                j += 1
-            word = doc[i:j]
-            if pending_op is not None:
-                ops.append((pending_op, word))
-                pending_op = None
-                awaiting_selection = True
-            elif word in ("query", "mutation", "subscription"):
-                if awaiting_selection:
-                    return None
-                pending_op = word
-                in_fragment = False
-            elif word == "fragment":
-                if awaiting_selection:
-                    return None
-                in_fragment = True
-            elif not in_fragment and not awaiting_selection:
-                return None
-            i = j
-            continue
-        if paren_depth == 0 and ch == "@" and pending_op is not None:
-            ops.append((pending_op, None))
-            pending_op = None
-            awaiting_selection = True
-        i += 1
-
-    if brace_depth != 0 or paren_depth != 0 or pending_op is not None or awaiting_selection or in_fragment:
         return None
+    return tokens
+
+
+def _graphql_operations(doc: str) -> list[tuple[str, str | None]] | None:
+    """Conservatively parse a GraphQL executable document into (kind, name) pairs.
+
+    Requires explicit `query`/`mutation`/`subscription` operation headers (rejecting
+    bare `{ ... }` shorthand) and valid GraphQL selection/argument/type/value syntax.
+    Returns None on any invalid or unsupported syntax.
+    """
+    tokens = _tokenize_graphql(doc)
+    if not tokens:
+        return None
+    n = len(tokens)
+    pos = 0
+
+    def peek() -> tuple[str, str] | None:
+        return tokens[pos] if pos < n else None
+
+    def consume(kind: str, val: str | None = None) -> tuple[str, str] | None:
+        nonlocal pos
+        tok = peek()
+        if tok is None or tok[0] != kind or (val is not None and tok[1] != val):
+            return None
+        pos += 1
+        return tok
+
+    def parse_value(depth: int = 0) -> bool:
+        if depth > 64:
+            return False
+        tok = peek()
+        if tok is None:
+            return False
+        kind, _ = tok
+        if kind == "$":
+            consume("$")
+            return consume("NAME") is not None
+        if kind in ("NUMBER", "STRING", "NAME"):
+            consume(kind)
+            return True
+        if kind == "[":
+            consume("[")
+            while peek() is not None and peek()[0] != "]":
+                if not parse_value(depth + 1):
+                    return False
+            return consume("]") is not None
+        if kind == "{":
+            consume("{")
+            while peek() is not None and peek()[0] != "}":
+                if consume("NAME") is None or consume(":") is None or not parse_value(depth + 1):
+                    return False
+            return consume("}") is not None
+        return False
+
+    def parse_type(depth: int = 0) -> bool:
+        if depth > 32:
+            return False
+        tok = peek()
+        if tok is None:
+            return False
+        if tok[0] == "[":
+            consume("[")
+            if not parse_type(depth + 1) or consume("]") is None:
+                return False
+        elif consume("NAME") is None:
+            return False
+        if peek() is not None and peek()[0] == "!":
+            consume("!")
+        return True
+
+    def parse_arguments(depth: int) -> bool:
+        if consume("(") is None:
+            return False
+        count = 0
+        while peek() is not None and peek()[0] != ")":
+            if consume("NAME") is None or consume(":") is None or not parse_value(depth + 1):
+                return False
+            count += 1
+        return count > 0 and consume(")") is not None
+
+    def parse_directives(depth: int) -> bool:
+        while peek() is not None and peek()[0] == "@":
+            consume("@")
+            if consume("NAME") is None:
+                return False
+            if peek() is not None and peek()[0] == "(":
+                if not parse_arguments(depth + 1):
+                    return False
+        return True
+
+    def parse_var_defs(depth: int) -> bool:
+        if consume("(") is None:
+            return False
+        count = 0
+        while peek() is not None and peek()[0] != ")":
+            if consume("$") is None or consume("NAME") is None or consume(":") is None:
+                return False
+            if not parse_type():
+                return False
+            if peek() is not None and peek()[0] == "=":
+                consume("=")
+                if not parse_value(depth + 1):
+                    return False
+            if not parse_directives(depth + 1):
+                return False
+            count += 1
+        return count > 0 and consume(")") is not None
+
+    def parse_selection_set(depth: int = 0) -> bool:
+        if depth > 64 or consume("{") is None:
+            return False
+        count = 0
+        while peek() is not None and peek()[0] != "}":
+            tok = peek()
+            if tok[0] == "SPREAD":
+                consume("SPREAD")
+                nxt = peek()
+                if nxt is None:
+                    return False
+                if nxt == ("NAME", "on"):
+                    consume("NAME", "on")
+                    if consume("NAME") is None or not parse_directives(depth + 1) or not parse_selection_set(depth + 1):
+                        return False
+                elif nxt[0] in ("@", "{"):
+                    if not parse_directives(depth + 1) or not parse_selection_set(depth + 1):
+                        return False
+                elif nxt[0] == "NAME":
+                    consume("NAME")
+                    if not parse_directives(depth + 1):
+                        return False
+                else:
+                    return False
+            elif tok[0] == "NAME":
+                consume("NAME")
+                if peek() is not None and peek()[0] == ":":
+                    consume(":")
+                    if consume("NAME") is None:
+                        return False
+                if peek() is not None and peek()[0] == "(":
+                    if not parse_arguments(depth + 1):
+                        return False
+                if not parse_directives(depth + 1):
+                    return False
+                if peek() is not None and peek()[0] == "{":
+                    if not parse_selection_set(depth + 1):
+                        return False
+            else:
+                return False
+            count += 1
+        return count > 0 and consume("}") is not None
+
+    ops: list[tuple[str, str | None]] = []
+    while pos < n:
+        tok = peek()
+        if tok is None or tok[0] != "NAME":
+            return None
+        if tok[1] in ("query", "mutation", "subscription"):
+            op_kind = consume("NAME")[1]
+            op_name: str | None = None
+            if peek() is not None and peek()[0] == "NAME":
+                op_name = consume("NAME")[1]
+            if peek() is not None and peek()[0] == "(":
+                if not parse_var_defs(0):
+                    return None
+            if not parse_directives(0) or not parse_selection_set(0):
+                return None
+            ops.append((op_kind, op_name))
+        elif tok[1] == "fragment":
+            consume("NAME", "fragment")
+            fname = consume("NAME")
+            if fname is None or fname[1] == "on":
+                return None
+            if consume("NAME", "on") is None or consume("NAME") is None:
+                return None
+            if not parse_directives(0) or not parse_selection_set(0):
+                return None
+        else:
+            return None
     return ops
 
 
@@ -2249,6 +2391,16 @@ def _enforce_rate_limit(domain: str, rate_limit_ms: int) -> None:
             pass
 
 
+def prepare_action_args(action: dict[str, Any], args: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Prepare and coerce action arguments identically for matcher validation and dispatch."""
+    current = dict(args or {})
+    if action.get("compiled"):
+        from fmu.site_compiler import coerce_args
+
+        current = coerce_args(action, current)
+    return current
+
+
 def run_site_action(
     site_or_domain: str,
     action_name: str,
@@ -2298,10 +2450,7 @@ def run_site_action(
     read = action.get("side_effect", "read") == "read"
     if pages < 1 or (pages > 1 and (not pagination or not read)):
         return {"ok": False, "error": "Use --pages N with a paginated read action and N >= 1"}
-    current = dict(args or {})
-    if action.get("compiled"):
-        from fmu.site_compiler import coerce_args
-        current = coerce_args(action, current)
+    current = prepare_action_args(action, args)
 
     # [4.3] Rung 0 local sealed snapshot cache hit when max_age_ms > 0
     if read and max_age_ms > 0 and not changes_only and not watch_id and pages == 1:

@@ -582,6 +582,121 @@ def test_direct_request_match_rejects_defaulted_query_params_but_preserves_expli
     assert match_zero_tab_read("https://shop.test/items/45", [trigger_adapter]) is not None
 
 
+def test_compiled_leading_zero_int_coercion_declines_zero_tab_replay(tmp_path, monkeypatch):
+    # Bug 1 (re-review): compile_samples on zip=02139 / sku=00123 produces int coercion;
+    # zero-tab replay must compare post-coercion rendered query pairs and decline instead
+    # of sending zip=2139 or sku=123 to HTTP transport.
+    from fmu.site_compiler import compile_samples
+
+    monkeypatch.setenv("FMU_SITES_DIR", str(tmp_path))
+    events = [
+        {
+            "url": "https://shop.test/stores?zip=02139",
+            "method": "GET",
+            "status": 200,
+            "content_type": "application/json",
+            "response_body": json.dumps({"stores": [{"id": 1, "zip": "02139"}]}),
+        },
+        {
+            "url": "https://shop.test/stores?zip=10001",
+            "method": "GET",
+            "status": 200,
+            "content_type": "application/json",
+            "response_body": json.dumps({"stores": [{"id": 2, "zip": "10001"}]}),
+        },
+        {
+            "url": "https://shop.test/products?sku=00123",
+            "method": "GET",
+            "status": 200,
+            "content_type": "application/json",
+            "response_body": json.dumps({"products": [{"id": 1, "sku": "00123"}]}),
+        },
+        {
+            "url": "https://shop.test/products?sku=45678",
+            "method": "GET",
+            "status": 200,
+            "content_type": "application/json",
+            "response_body": json.dumps({"products": [{"id": 2, "sku": "45678"}]}),
+        },
+    ]
+    compiled = compile_samples(events, name="shop", url="https://shop.test/")["shop.test"]
+    assert compiled["actions"]
+    (tmp_path / "shop.json").write_text(json.dumps(compiled))
+
+    fetch = Mock(return_value={"status": 200, "json": {"stores": [{"id": 1}]}})
+    monkeypatch.setattr(headlessify, "execute_http_tier1", fetch)
+    monkeypatch.setattr(headlessify, "_enforce_rate_limit", Mock())
+    engine = BrowserEngine()
+    monkeypatch.setattr(engine, "_can_run_direct_mv3", Mock(return_value=True))
+    browser = Mock(return_value="browser")
+    monkeypatch.setattr(engine, "_execute_batch_with_retry", browser)
+    try:
+        for url in ("https://shop.test/stores?zip=02139", "https://shop.test/products?sku=00123"):
+            assert engine.execute_batch({"url": url, "ephemeral": True}) == "browser"
+        fetch.assert_not_called()
+        assert browser.call_count == 2
+
+        # Non-leading-zero int values still match and dispatch exact query pairs.
+        out = json.loads(engine.execute_batch({"url": "https://shop.test/stores?zip=10001", "ephemeral": True}))
+        assert out["tabsOpened"] == 0
+        assert fetch.call_args.args[0] == "https://shop.test/stores?zip=10001"
+    finally:
+        engine.shutdown()
+
+
+def test_conservative_graphql_parser_rejects_dsl_and_preserves_valid_queries(tmp_path, monkeypatch):
+    # Bug 2 (re-review): query DSLs like `query { price > 100 }`, `query { active = true }`,
+    # `query { . }` stay write and never auto-dispatch; valid GraphQL queries stay read.
+    invalid_queries = [
+        "query { price > 100 }",
+        "query { active = true }",
+        "query { . }",
+        "query { price < 50 }",
+        "query { }",
+        "{ items { id } }",
+        '{"active":true}',
+    ]
+    for q in invalid_queries:
+        assert headlessify._classify_side_effect("POST", {"query": q}) == "write", q
+
+    valid_queries = [
+        "query { items { id name } }",
+        "query Browse($limit: Int = 10) { items(limit: $limit) { id ... on Item { title } } }",
+        "query Read($id: ID!) { item(id: $id) { ...ItemFields } } fragment ItemFields on Item { id title }",
+        "query Filtered($tags: [String!]!) { items(filter: { tags: $tags, active: true }) { alias: id @include(if: true) } }",
+    ]
+    for q in valid_queries:
+        assert headlessify._classify_side_effect("POST", {"query": q}) == "read", q
+
+    # Transport-level: synthesize_actions_from_trace on POST saved-searches with invalid DSL stays write.
+    monkeypatch.setenv("FMU_SITES_DIR", str(tmp_path))
+    fetch = Mock(return_value={"status": 200, "json": {"id": 1}})
+    monkeypatch.setattr(headlessify, "execute_http_tier1", fetch)
+    monkeypatch.setattr(headlessify, "_enforce_rate_limit", Mock())
+    engine = BrowserEngine()
+    monkeypatch.setattr(engine, "_can_run_direct_mv3", Mock(return_value=True))
+    browser = Mock(return_value="browser")
+    monkeypatch.setattr(engine, "_execute_batch_with_retry", browser)
+    try:
+        for idx, q in enumerate(["query { price > 100 }", "query { active = true }", "query { . }"]):
+            trace = [{
+                "url": f"https://shop.test/api/saved-searches-{idx}",
+                "method": "POST",
+                "status": 200,
+                "content_type": "application/json",
+                "request_body": {"query": q},
+                "response_body": json.dumps({"id": idx}),
+            }]
+            adapters = headlessify.synthesize_actions_from_trace(trace)
+            adapter = adapters["shop.test"]
+            assert all(spec["side_effect"] == "write" for spec in adapter["actions"].values())
+            (tmp_path / "shop.test.json").write_text(json.dumps(adapter))
+            assert engine.execute_batch({"url": f"https://shop.test/api/saved-searches-{idx}", "ephemeral": True}) == "browser"
+        fetch.assert_not_called()
+    finally:
+        engine.shutdown()
+
+
 def test_waitfor_js_does_not_steal_following_eval_maxchars_and_json_stringify_stays_string(tmp_path, monkeypatch):
     # Bug 4: waitFor(js=42) followed by eval(maxChars=0) keeps maxChars=0 on the eval step,
     # and JSON.stringify(...) string output stays type="string" rather than being decoded as a dict.

@@ -1048,6 +1048,7 @@ class TabHandle(_AnnotationActions):
     ) -> TabHandle:
         """Confirm before queuing any dependent action, even an immediate host call."""
         step = self._wait_step(condition, timeoutMs, kwargs)
+        step["_requiredWaitDeadline"] = time.monotonic() + float(step.get("timeoutMs", 5000)) / 1000.0
         self._pending_steps.append({**step, "op": "waitFor", "required": True})
         if self.flush() == USER_STOPPED_ERROR:
             raise RuntimeError(USER_STOPPED_ERROR)

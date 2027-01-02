@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+from hashlib import sha256
+
 from .autofill_extract import LIVE_DOM_EXTRACT_JS
 
 # [3.5] Zero-overhead single-injection stealth anti-detection patch (cached static JS).
@@ -206,7 +208,8 @@ _FMU_RUNTIME_VERSION = "1.1.0"
 IN_PAGE_RUNTIME_JS = r"""
 (() => {
   const FMU_RUNTIME_VERSION = "1.1.0";
-  if (window.__fmu && window.__fmu.version === FMU_RUNTIME_VERSION && window.__fmu.formTargets && window.__fmu.verify && window.__fmu.visualBatch && window.__fmu.prepareAutofill) return true;
+  const bundle = "__FMU_BUNDLE__";
+  if (window.__fmu?.bundle === bundle && window.__fmu.formTargets && window.__fmu.verify && window.__fmu.visualBatch && window.__fmu.prepareAutofill) return true;
 
   const store = window.__fmuStore || (window.__fmuStore = {
     elToUid: new WeakMap(),
@@ -2337,21 +2340,36 @@ IN_PAGE_RUNTIME_JS = r"""
 
   function hasSliderVerificationPrompt(frame) {
     const doc = frame.contentDocument;
-    if (!doc?.body?.textContent.includes("向右滑动验证")) return false;
+    if (!doc?.body?.textContent.includes("向")) return false;
     const outer = frame.getBoundingClientRect();
     if (outer.bottom <= 0 || outer.right <= 0 || outer.top >= innerHeight || outer.left >= innerWidth) return false;
     const visibility = { checkOpacity: true, checkVisibilityCSS: true };
     if (!frame.checkVisibility(visibility)) return false;
+    const rendered = doc.body.innerText;
+    if (!rendered.includes("向右滑动验证")) return false;
+    const standalone = /^\s*请?向右滑动验证\s*$/m.test(rendered);
+    const range = doc.createRange();
     const text = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
     for (let node; (node = text.nextNode()); ) {
-      const prompt = node.data.trim();
-      if (!/^请?向右滑动验证$/.test(prompt) || !node.parentElement.checkVisibility(visibility)) continue;
-      if (!doc.body.innerText.split("\n").some(line => line.trim() === prompt)) continue;
-      const range = doc.createRange();
-      range.selectNodeContents(node);
-      const r = range.getBoundingClientRect();
-      if (r.width && r.height && r.bottom > 0 && r.top < frame.clientHeight
-          && r.right > 0 && r.left < frame.clientWidth) return true;
+      if (!node.data.includes("向")) continue;
+      // A bar can split its label across spans and share a line with other controls.
+      for (let el = node.parentElement; el; el = el.parentElement) {
+        const prompt = el.innerText?.trim();
+        if (!prompt || !"请向右滑动验证".includes(prompt)) break;
+        if (!/^请?向右滑动验证$/.test(prompt)) continue;
+        const box = el.getBoundingClientRect();
+        if (!standalone && (box.width < 140 || box.height < 30)) continue;
+        const parts = doc.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        let visible = "";
+        for (let part; (part = parts.nextNode()); ) {
+          if (!part.parentElement.checkVisibility(visibility)) continue;
+          range.selectNodeContents(part);
+          const r = range.getBoundingClientRect();
+          if (r.width && r.height && r.bottom > 0 && r.top < frame.clientHeight
+              && r.right > 0 && r.left < frame.clientWidth) visible += part.data;
+        }
+        if (visible.trim() === prompt) return true;
+      }
     }
     return false;
   }
@@ -5588,6 +5606,7 @@ ${expr}
 
   window.__fmu = {
     version: FMU_RUNTIME_VERSION,
+    bundle,
     conditionWaits: true,
     annotate, clearAnnotations, visualBatch,
     formTargets: true,
@@ -5621,3 +5640,7 @@ ${expr}
   return true;
 })();
 """
+
+# MV3 and the page both cache the runtime across daemon upgrades within a release.
+_FMU_RUNTIME_BUNDLE = sha256(IN_PAGE_RUNTIME_JS.encode()).hexdigest()[:16]
+IN_PAGE_RUNTIME_JS = IN_PAGE_RUNTIME_JS.replace("__FMU_BUNDLE__", _FMU_RUNTIME_BUNDLE)

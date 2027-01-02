@@ -28,7 +28,7 @@ from fmu.browser_cdp import (
     _url_matches_target,
     normalize_step_dict,
 )
-from fmu.browser_runtime_js import IN_PAGE_RUNTIME_JS, _FMU_RUNTIME_VERSION
+from fmu.browser_runtime_js import IN_PAGE_RUNTIME_JS, _FMU_RUNTIME_BUNDLE
 from fmu.cli import DEFAULT_RUNTIME_SOCK, SHARED_RUNTIME_SOCK
 from fmu.prefs import get_profile_prefs
 from fmu.request import has_form_steps, upload_paths
@@ -626,7 +626,7 @@ class ExtensionWebSocketBridge:
         *,
         tab_id: int | None = None,
         window_id: int | None = None,
-        runtime_version: str = _FMU_RUNTIME_VERSION,
+        runtime_version: str = _FMU_RUNTIME_BUNDLE,
     ) -> bool:
         target: _BridgeClient | None = None
         if tab_id is not None:
@@ -2620,14 +2620,14 @@ class _ExtensionPageAdapter:
             rpc_timeout = max(18.0, step_wait_s + 12.0)
             rpc_payload: dict[str, Any] = {
                 **batch_arg,
-                "runtimeVersion": _FMU_RUNTIME_VERSION,
+                "runtimeVersion": _FMU_RUNTIME_BUNDLE,
             }
             # A stale extension must receive no executable steps. Only a peer
             # that disables replay can unwrap and acknowledge this batch.
             guarded = rpc_payload.pop("guarded", False) or bool(rpc_payload.get("formTarget"))
             if guarded:
                 rpc_payload["guardedSteps"] = rpc_payload.pop("steps", [])
-            if self._bridge.needs_runtime_js(tab_id=self.chrome_tab_id, runtime_version=_FMU_RUNTIME_VERSION):
+            if self._bridge.needs_runtime_js(tab_id=self.chrome_tab_id, runtime_version=_FMU_RUNTIME_BUNDLE):
                 rpc_payload["runtimeJs"] = IN_PAGE_RUNTIME_JS
             try:
                 res = self._rpc("executeBatch", rpc_payload, timeout=rpc_timeout)

@@ -29,10 +29,10 @@ for p in (SRC, TESTS_DIR):
 
 from _bg_harness import spawn_bg_node, stop_bg_node  # noqa: E402
 from fmu.browser_engine import BrowserEngine  # noqa: E402
-from fmu.browser_runtime_js import IN_PAGE_RUNTIME_JS  # noqa: E402
+from fmu.browser_runtime_js import IN_PAGE_RUNTIME_JS, _FMU_RUNTIME_VERSION  # noqa: E402
 from fmu.cli import can_connect_runtime_daemon  # noqa: E402
 from fmu.cua_runtime import FasterMacUseRuntime  # noqa: E402
-from fmu.ext_bridge import ExtensionWebSocketBridge  # noqa: E402
+from fmu.ext_bridge import ExtensionWebSocketBridge, _ExtensionPageAdapter  # noqa: E402
 
 
 def _send_masked_frame(sock: socket.socket, fin: int, opcode: int, payload: bytes) -> None:
@@ -899,6 +899,15 @@ class TestMultiProfileBridge(unittest.TestCase):
         self.assertFalse(b1_again["hadRuntimeJs"])
         self.assertFalse(b2_again["hadRuntimeJs"])
 
+    def test_batch_replaces_release_only_cache_once(self) -> None:
+        first, _ = self._make_two_profiles()
+        self.bridge.call_rpc("executeBatch", {"tabId": 101, "runtimeVersion": _FMU_RUNTIME_VERSION})
+        page = _ExtensionPageAdapter(self.bridge, 101)
+        for expected in (True, False):
+            result = page.evaluate("arg => window.__fmu.executeBatch(arg)", {"steps": [{"op": "captchaStatus"}]})
+            self.assertEqual(result["hadRuntimeJs"], expected)
+        self.assertIn(first.calls[-1][1]["runtimeVersion"], IN_PAGE_RUNTIME_JS)
+
     def test_fused_creation_after_failed_other_version_proxy_batch(self) -> None:
         first, second = self._make_two_profiles()
         engine = BrowserEngine()
@@ -930,7 +939,7 @@ class TestMultiProfileBridge(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "No tab"):
                 engine.execute_batch({"_bridgeRpc": {
                     "port": self.bridge.port, "method": "executeBatch", "timeout": 3, "client_id": None,
-                    "params": {"tabId": tab, "runtimeVersion": "other", "runtimeJs": "other source"},
+                    "params": {"tabId": tab, "runtimeVersion": _FMU_RUNTIME_VERSION, "runtimeJs": "other source"},
                 }})
             self.assertEqual(cached, "other source")
             create()

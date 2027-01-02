@@ -577,12 +577,16 @@ class TestAdversarialRedirectsAndStrictCsp(unittest.TestCase):
             frame.format("sandbox", prompt),
             frame.format('title="captcha"', "<input type=range>"),
             frame.format("", '<div style="opacity:0">' + prompt + '</div>'),
+            frame.format("", '<span style="opacity:0">向右滑动</span>验证'),
             frame.format("", '<div style="margin-top:90px">' + prompt + '</div>'),
             frame.format("", f"如何使用{prompt}？"),
         ]
         srv, port = _start_route_server({
             "/controls": {"body": "".join(controls)},
             "/prompt": {"body": frame.format("", prompt)},
+            "/login": {"body": '<iframe width="435" height="230" src="/form"></iframe>'},
+            "/form": {"body": '<div style="display:inline-block;width:354px;height:34px">'
+                              '<span>向右滑动</span><span hidden>hint</span><span>验证</span></div>Sign in'},
         })
         self.addCleanup(srv.server_close)
         self.addCleanup(srv.shutdown)
@@ -593,18 +597,39 @@ class TestAdversarialRedirectsAndStrictCsp(unittest.TestCase):
             self.assertFalse(result["humanRequired"])
             self.assertNotIn("handoff", result)
 
-        tab.goto(url + "/prompt").diff()
-        for result in (tab.captchaStatus(), tab.inspectCaptcha()):
-            self.assertTrue(result["detected"])
-            self.assertTrue(result["humanRequired"])
-            self.assertEqual(result["action"], "solve_in_tab")
-            self.assertEqual(result["handoff"], {"required": True, "canResumeInSameTab": True})
-        snapshot = tab.snapshot()
-        blocked = tab.waitFor("ready", 250, captchaHandoff=True, captchaHandoffTimeoutMs=500).diff()
-        for output in (snapshot, blocked):
-            self.assertIn("CAPTCHA human handoff required", output)
-            self.assertIn("waitForCaptchaClear", output)
-            self.assertNotIn("solveCaptcha", output)
+        # Xianyu-style login has a 354x34 instruction inside a larger frame.
+        for route in ("/prompt", "/login"):
+            tab.goto(url + route).diff()
+            tab = self.rt.cua.getTab(tab.tab_id)
+            if route == "/login":
+                self.assertEqual(tab.evalValue("""() => {
+                    const el = document.querySelector("iframe").contentDocument.querySelector("div");
+                    return [el.innerText.trim(), el.offsetWidth, el.offsetHeight];
+                }"""), ["向右滑动验证", 354, 34])
+            for result in (tab.captchaStatus(), tab.inspectCaptcha()):
+                self.assertTrue(result["detected"])
+                self.assertTrue(result["humanRequired"])
+                self.assertEqual(result["action"], "solve_in_tab")
+                self.assertEqual(result["handoff"], {"required": True, "canResumeInSameTab": True})
+            snapshot = tab.snapshot()
+            blocked = tab.waitFor("ready", 250, captchaHandoff=True, captchaHandoffTimeoutMs=500).diff()
+            for output in (snapshot, blocked):
+                self.assertIn("CAPTCHA human handoff required", output)
+                self.assertIn("waitForCaptchaClear", output)
+                self.assertNotIn("solveCaptcha", output)
+
+    def test_same_release_replaces_stale_page_runtime(self) -> None:
+        tab = self.rt.cua.createBrowserTab("headless")
+        tab.evalValue("""() => {
+            window.oldRuntime = window.__fmu;
+            delete window.__fmu.bundle;
+        }""")
+        session = self.rt.browser._tabs[tab.tab_id]
+        self.rt.browser._run_sync(lambda: session.ensure_runtime(force=True))
+        self.assertTrue(tab.evalValue("window.__fmu !== window.oldRuntime"))
+        tab.evalValue("() => { window.oldRuntime = window.__fmu; }")
+        self.rt.browser._run_sync(lambda: session.ensure_runtime(force=True))
+        self.assertTrue(tab.evalValue("window.__fmu === window.oldRuntime"))
 
     def test_wait_for_visibility_across_light_and_shadow_dom(self) -> None:
         tab = self.rt.cua.createBrowserTab("headless")

@@ -729,6 +729,7 @@ class TestAuditFixes170CliGuardSessions(unittest.TestCase):
                             conn.sendall((json.dumps({"runtimeVersion": cli.__version__, "conditionWaits": True}) + "\n").encode())
                         else:
                             conn.sendall(b"# web ok\n")
+                            return
 
             t = threading.Thread(target=_serve, daemon=True)
             t.start()

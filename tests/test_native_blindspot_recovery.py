@@ -16,6 +16,8 @@ import threading
 import time
 import unittest
 
+from _test_env import live_macos
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "benchmarks"))
 SRC_DIR = str(ROOT / "src")
@@ -263,6 +265,7 @@ def _probe_macos_permissions() -> tuple[bool, bool]:
 
 
 class TestNativeBlindSpotContracts(unittest.TestCase):
+    @live_macos
     @unittest.skipUnless(sys.platform == "darwin", "macOS Swift compiler required")
     def test_swift_production_helpers_b1_to_b6(self) -> None:
         """Exercises REAL production Swift helpers from fmu_ax.swift for B1-B6 (no stand-in closures)."""
@@ -592,10 +595,9 @@ precondition(match("Export Canvas", live: (token(), "Doc A", false)) == .stale("
             subprocess.run([str(bin_path)], check=True, timeout=15)
 
 
+@live_macos
 class TestNativeBlindSpotIsolatedMacOSFixtures(unittest.TestCase):
     def _run_fixture_session(self, require_screen_recording: bool, body) -> None:
-        if os.environ.get("FMU_RUN_LIVE_MACOS_FIXTURES") != "1":
-            self.skipTest("Live macOS GUI fixture skipped (set FMU_RUN_LIVE_MACOS_FIXTURES=1 locally)")
         ax_trusted, sr_permitted = _probe_macos_permissions()
         if not ax_trusted:
             self.skipTest("Accessibility permission not granted in this test session")

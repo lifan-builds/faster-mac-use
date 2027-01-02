@@ -10,6 +10,8 @@ from pathlib import Path
 import subprocess
 from typing import Any
 
+import _test_env  # noqa: F401
+
 ROOT = Path(__file__).resolve().parents[1]
 EXT_DIR = ROOT / "extension"
 EXT_LIB_DIR = EXT_DIR / "lib"

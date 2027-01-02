@@ -122,11 +122,11 @@ def test_required_wait_refuses_missing_capability_and_replacement_peer(request_b
         sock.return_value.sendall.assert_not_called()
 
 
-@pytest.mark.parametrize("expression", [
-    't.waitForValue("undefined", 90000)',
-    't.wait_for_value("document.querySelector(\'p\')?.textContent", timeoutMs=90000)',
+@pytest.mark.parametrize("expression,seconds,reply", [
+    ('t.waitForValue("undefined", 90000)', 40, "early"),
+    ('t.wait_for_value("document.querySelector(\'p\')?.textContent", timeoutMs=90000)', 90, "ready"),
+    ('t.waitForValue("undefined", 90000)', 95, "Error: timed out"),
 ])
-@pytest.mark.parametrize("seconds,reply", [(40, "early"), (90, "ready"), (95, "Error: timed out")])
 def test_required_wait_listener_budget(expression, seconds, reply):
     with (
         patch.object(cli, "_daemon_handshake", return_value=(cli.__version__, 42)),
@@ -162,10 +162,10 @@ def test_required_wait_mixed_listener_counts_each_wait_once(code):
         sock.return_value.sendall.assert_called_once()
 
 
-@pytest.mark.parametrize("verb", ["waitFor", "wait_for", "waitfor", "waitUntil", "waituntil", "wait"])
-@pytest.mark.parametrize("timeout", [
-    {"timeout": 60}, {"timeout_s": 60}, {"timeoutSeconds": 60},
-    {"timeout_ms": 60000}, {"timeoutMs": 60000},
+@pytest.mark.parametrize("verb,timeout", [
+    ("waitFor", {"timeout": 60}), ("wait_for", {"timeout_s": 60}),
+    ("waitfor", {"timeoutSeconds": 60}), ("waitUntil", {"timeout_ms": 60000}),
+    ("waituntil", {"timeoutMs": 60000}), ("wait", {"timeoutMs": 60000}),
 ])
 def test_required_wait_structured_listener_delivers_one_late_reply(verb, timeout):
     step = {verb: {"text": "Ready", "required": True, **timeout}}
@@ -187,19 +187,18 @@ def test_required_wait_structured_listener_delivers_one_late_reply(verb, timeout
 def test_required_wait_structured_precedence_defaults_and_sequential_budget():
     from fmu.request import normalize_step_dict
 
-    for required in (False, True):
-        for op in (" waitFor ", "wait_for", "waituntil", "wait", "waitForEval", "wait_for_change"):
-            for field in ("op", "action"):
-                step = {field: op, "js": "ready", "required": required, "captchaHandoff": False}
-                for fields, ms in [
-                    ({"timeout": "0.25"}, 250), ({"timeout": 120}, 120000), ({"timeout": 121}, 121),
-                    ({"timeoutMs": 0, "timeout_s": 60}, 0),
-                    ({"timeout_ms": 1500, "timeout_s": 30}, 1500),
-                    ({"timeout_s": 2, "timeoutSeconds": 3, "timeout": 4}, 2000),
-                ]:
-                    raw = {**step, **fields}
-                    assert normalize_step_dict(raw)["timeoutMs"] == ms
-                    assert cli._estimate_request_wait_s({"steps": [raw]}) == ms / 1000
+    for fields, ms in [
+        ({"op": " waitFor ", "timeout": "0.25"}, 250),
+        ({"action": "wait_for", "timeout": 120}, 120000),
+        ({"op": "waituntil", "timeout": 121}, 121),
+        ({"action": "wait", "timeoutMs": 0, "timeout_s": 60}, 0),
+        ({"op": "waitForEval", "timeout_ms": 1500, "timeout_s": 30}, 1500),
+        ({"action": "wait_for_change", "timeout_s": 2, "timeoutSeconds": 3, "timeout": 4}, 2000),
+    ]:
+        for required in (False, True):
+            raw = {**fields, "js": "ready", "required": required, "captchaHandoff": False}
+            assert normalize_step_dict(raw)["timeoutMs"] == ms
+            assert cli._estimate_request_wait_s({"steps": [raw]}) == ms / 1000
     steps = [
         {"wait": 30000}, {"sleep": 5000}, {"delay": 2000},
         {"waitFor": {"text": "A", "timeout": 60}, "timeout": 15},

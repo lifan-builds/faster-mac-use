@@ -8,6 +8,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import _test_env  # noqa: F401
+
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
 if str(SRC) not in sys.path:
@@ -60,7 +62,7 @@ class TestCaptchaPreSubmit(unittest.TestCase):
         self.assertIn("SUBMITTED_WITH_TOKEN", out)
 
     def test_submit_is_withheld_while_captcha_stays_unsolved(self) -> None:
-        out = self._run("stuck", "", 5000)
+        out = self._run("stuck", "", 300)
         self.assertIn("did not click Submit past the unsolved CAPTCHA", out)
         self.assertNotIn("SUBMITTED_WITH", out)
 

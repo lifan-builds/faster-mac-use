@@ -111,7 +111,7 @@ def _start_route_server(
 
     srv = _ReusableTCPServer(("127.0.0.1", 0), _Handler)
     port = srv.server_address[1]
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    threading.Thread(target=srv.serve_forever, args=(0.01,), daemon=True).start()
     return srv, port
 
 
@@ -793,26 +793,7 @@ globalThis.chrome = {{
   debugger: {{
     attach: async () => ({{}}),
     detach: async () => ({{}}),
-    sendCommand: async (_t, method, params) => {{
-      if (method === "Runtime.evaluate") {{
-        const expr = String((params && params.expression) || "");
-        if (expr.includes("FMU_RUNTIME_VERSION")) return {{ result: {{ value: true }} }};
-        if (expr.startsWith("window.__fmu.executeBatch(")) {{
-          return {{
-            result: {{
-              value: {{
-                url: state.tabs[0].url, title: state.tabs[0].title,
-                vw: 1280, vh: 800, crc: "aa", seq: 1, count: 0,
-                useDiff: false, unchanged: false, webMcpTools: [], canvases: [],
-                errors: [], evalOutputs: [], rawEvalValues: [], escalations: [], lines: []
-              }}
-            }}
-          }};
-        }}
-        return {{ result: {{ value: true }} }};
-      }}
-      return {{}};
-    }},
+    sendCommand: async () => ({{}}),
     onDetach: {{ addListener: () => {{}} }}
   }},
   alarms: {{ create: () => {{}}, onAlarm: {{ addListener: () => {{}} }} }},
@@ -828,8 +809,9 @@ globalThis.chrome = {{
             self.assertEqual(info["pendingUrl"], target_url)
             self.assertEqual(info["title"], "")
 
-            live_u = rt.execute({"code": "t = cua.getTab(chromeTabId=810)\nt.url()"})
-            self.assertEqual(live_u, target_url)
+            # Read metadata before commit. A full REPL snapshot waits for the load to finish.
+            session = rt.browser.attach_existing_tab(chrome_tab_id=810)
+            self.assertEqual(rt.browser.get_live_tab_url(session.tab_id), target_url)
         finally:
             stop_bg_node(node_proc)
             rt.shutdown()

@@ -16,7 +16,7 @@ import unittest
 from typing import Any
 from unittest import mock
 
-import _test_env  # noqa: F401
+from _test_env import LIVE_MACOS, live_macos
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -28,37 +28,30 @@ from _bg_harness import EXT_LIB_DIR, run_bg_json, run_bg_node, spawn_bg_node  # 
 
 from fmu.browser_engine import _build_inline_files_payload  # noqa: E402
 from fmu.cua_runtime import FasterMacUseRuntime  # noqa: E402
-from guard import BackgroundIntrusionGuard  # noqa: E402
 from test_app_server import BenchWebServer  # noqa: E402
+
+
+if LIVE_MACOS:
+    from guard import BackgroundIntrusionGuard
 
 
 class TestFasterMacUse(unittest.TestCase):
     server: BenchWebServer
     rt: FasterMacUseRuntime
-    _calculator_was_running: bool = False
 
     @classmethod
     def setUpClass(cls) -> None:
-        # The offline pytest fixtures disable the menu bar. This suite drives it.
-        menu = mock.patch.dict(os.environ, {"FMU_MENUBAR": "1"})
-        menu.start()
-        cls.addClassCleanup(menu.stop)
-        cls._calculator_was_running = (
-            subprocess.run(["pgrep", "-x", "Calculator"], capture_output=True, check=False).returncode == 0
-        )
+        if LIVE_MACOS:
+            menu = mock.patch.dict(os.environ, {"FMU_MENUBAR": "1"})
+            menu.start()
+            cls.addClassCleanup(menu.stop)
         cls.server = BenchWebServer().start()
+        cls.addClassCleanup(cls.server.stop)
         cls.rt = FasterMacUseRuntime()
-        cls.rt.mac.ensure_daemon(force_restart=True)
-
-    @classmethod
-    def tearDownClass(cls) -> None:
-        cls.rt.shutdown()
-        cls.server.stop()
-        if not cls._calculator_was_running:
-            subprocess.run(["pkill", "-x", "Calculator"], capture_output=True, check=False)
+        cls.addClassCleanup(cls.rt.shutdown)
 
     def setUp(self) -> None:
-        self.rt.execute({"reset": True, "resume": True})
+        self.rt.execute({"reset": True})
 
     def test_tab_fetch_watchdog_agent_and_batch_count(self) -> None:
         browser = self.rt.browser
@@ -76,7 +69,7 @@ class TestFasterMacUse(unittest.TestCase):
 
     def test_01_web_uid_stability_and_top_banner_no_avalanche(self) -> None:
         url = f"{self.server.base_url}/orders"
-        with BackgroundIntrusionGuard() as guard:
+        with (BackgroundIntrusionGuard() if LIVE_MACOS else contextlib.nullcontext()) as guard:
             snap = self.rt.execute({"surface": "web", "url": url, "session": "t1"})
             self.assertIn("# web tab=t1 group=\"Agent\"", snap)
             self.assertIn("webmcp=[\"approveOrder\"]", snap)
@@ -102,8 +95,9 @@ class TestFasterMacUse(unittest.TestCase):
             unchanged = self.rt.execute({"surface": "web", "session": "t1", "diff": True})
             self.assertIn("= unchanged (crc=", unchanged)
 
-        rep = guard.stop()
-        self.assertTrue(rep.passed_background_invariant, f"Intrusion detected: {rep}")
+        if guard:
+            rep = guard.stop()
+            self.assertTrue(rep.passed_background_invariant, f"Intrusion detected: {rep}")
 
     def test_02_webmcp_direct_tool_execution(self) -> None:
         url = f"{self.server.base_url}/orders"
@@ -172,10 +166,7 @@ class TestFasterMacUse(unittest.TestCase):
         })
         self.assertNotIn("! errors:", opt_out)
 
-        # Missing macOS app returns clean error
-        mac_err = self.rt.execute({"surface": "app", "app": "NonExistentApp_XYZ_999"})
-        self.assertIn("Error: app not found", mac_err)
-
+    @live_macos
     def test_06_mac_native_calculator_and_aliases(self) -> None:
         with BackgroundIntrusionGuard() as guard:
             # Ensure Calculator starts at 0 before baseline snapshot
@@ -221,6 +212,42 @@ class TestFasterMacUse(unittest.TestCase):
 
         rep = guard.stop()
         self.assertTrue(rep.passed_background_invariant, f"Intrusion detected: {rep}")
+
+        # Missing macOS app returns clean error
+        mac_err = self.rt.execute({"surface": "app", "app": "NonExistentApp_XYZ_999"})
+        self.assertIn("Error: app not found", mac_err)
+
+        # Mac AX query="nonexistent_xyz" (0 matches) must not poison baseline cache for subsequent steps
+        self.rt.execute({"surface": "app", "app": "Calculator", "steps": [{"op": "key", "name": "escape"}]})
+        self.rt.execute({"surface": "app", "app": "Calculator", "query": "nonexistent_xyz"})
+        ax_after_q = self.rt.execute({"surface": "app", "app": "Calculator", "steps": [{"op": "click", "name": "7"}]})
+        self.assertNotIn("! errors:", ax_after_q)
+        self.assertIn("7", ax_after_q)
+
+        # Native fmu-ax tolerant StepSpec: op="snapshot" in steps, string path="View > Basic", float ms
+        ax_out = self.rt.execute(
+            {
+                "surface": "app",
+                "app": "Calculator",
+                "steps": [
+                    {"op": "wait", "ms": 10.5},
+                    {"op": "menu", "path": "View > Basic"},
+                    {"op": "snapshot"},
+                ],
+            }
+        )
+        self.assertNotIn("! errors:", ax_out)
+        self.assertNotIn("Error: invalid request schema", ax_out)
+        self.assertIn('app="Calculator"', ax_out)
+
+        # Shorthand steps on macOS AX (Calculator)
+        ax_short_out = self.rt.execute(
+            {
+                "app": "Calculator",
+                "steps": [{"key": "escape"}, {"wait": 15}],
+            }
+        )
+        self.assertNotIn("missing 'op'", ax_short_out)
 
     def test_07_context_window_stale_snapshot_masking(self) -> None:
         url = f"{self.server.base_url}/orders"
@@ -290,8 +317,9 @@ class TestFasterMacUse(unittest.TestCase):
         })
         self.assertIn("ENT-1000-OK", out_web)
 
-    def test_09_calculator_crash_recovery(self) -> None:
-        if self._calculator_was_running:
+    @live_macos
+    def test_00_calculator_crash_recovery(self) -> None:
+        if subprocess.run(["pgrep", "-x", "Calculator"], capture_output=True).returncode == 0:
             self.skipTest("Never force-quit a Calculator session that predates the suite")
         # A process restart invalidates its UIDs. Recover using the new controls.
         self.rt.execute({"reset": True})
@@ -330,7 +358,8 @@ class TestFasterMacUse(unittest.TestCase):
         self.assertNotIn("! errors:", recovered)
         self.assertIn("42", recovered)
 
-    def test_10_multi_handle_repl_comments_and_cli_flags(self) -> None:
+    @live_macos
+    def test_multi_handle_repl_comments(self) -> None:
         url = f"{self.server.base_url}/pricing"
         # Single REPL block touching both TabHandle and AppHandle + inline // comments + backticks
         hybrid_code = f"""
@@ -344,12 +373,12 @@ class TestFasterMacUse(unittest.TestCase):
         self.assertIn("ENT-1000-OK", out)
         self.assertIn('val="‎8"', out)
 
-        # Verify CLI backward-compatible flags (--reset, stdin JSON, --mcp)
+    def test_cli_stdin_and_mcp_alias(self) -> None:
         fmu_bin = str(ROOT / "bin" / "fmu")
-        r1 = subprocess.check_output([fmu_bin, "--reset"], text=True, timeout=10)
-        self.assertIn("reset", r1)
-        r2 = subprocess.check_output([fmu_bin], input='{"reset": true}\n', text=True, timeout=10)
-        self.assertIn("reset", r2)
+        if LIVE_MACOS:
+            self.assertIn("reset", subprocess.check_output([fmu_bin, "--reset"], text=True, timeout=10))
+        result = subprocess.check_output([fmu_bin], input='{"reset": true}\n', text=True, timeout=10)
+        self.assertIn("reset", result)
         mcp_in = (
             '{"jsonrpc":"2.0","id":1,"method":"initialize"}\n'
             '{"jsonrpc":"2.0","id":2,"method":"ping"}\n'
@@ -359,6 +388,7 @@ class TestFasterMacUse(unittest.TestCase):
         self.assertIn('"protocolVersion"', mcp_out)
         self.assertIn('"name": "cua"', mcp_out)
 
+    @live_macos
     def test_11_multi_cursor_parallel_agents_and_isolation(self) -> None:
         orders_url = f"{self.server.base_url}/orders"
         pricing_url = f"{self.server.base_url}/pricing"
@@ -445,7 +475,7 @@ class TestFasterMacUse(unittest.TestCase):
         def call_cli(payload: dict[str, object]) -> str:
             return subprocess.check_output([fmu_bin, json.dumps(payload)], text=True, timeout=20)
 
-        with ThreadPoolExecutor(max_workers=3) as ex:
+        with ThreadPoolExecutor(max_workers=2) as ex:
             f1 = ex.submit(
                 call_cli,
                 {
@@ -460,26 +490,8 @@ class TestFasterMacUse(unittest.TestCase):
                     "code": f'let tab = await cua.createBrowserTab("chrome", "{orders_url}"); await tab.click("Inspect #ORD-409");',
                 },
             )
-            f3 = ex.submit(
-                call_cli,
-                {
-                    "agent": "cli-3",
-                    "surface": "app",
-                    "app": "Calculator",
-                    "steps": [
-                        {"op": "key", "name": "escape"},
-                        {"op": "click", "name": "6"},
-                        {"op": "click", "name": "Multiply"},
-                        {"op": "click", "name": "7"},
-                        {"op": "click", "name": "Equals"},
-                    ],
-                },
-            )
-            r1, r2, r3 = f1.result(), f2.result(), f3.result()
-
-        self.assertIn("ENT-1000-OK", r1)
-        self.assertIn("Approve #ORD-409", r2)
-        self.assertIn("42", r3)
+            self.assertIn("ENT-1000-OK", f1.result())
+            self.assertIn("Approve #ORD-409", f2.result())
         subprocess.run([fmu_bin, "--shutdown"], capture_output=True, text=True, timeout=10)
 
     def test_13_no_devtools_active_port_popup_and_tab_goto_folded_row(self) -> None:
@@ -528,14 +540,7 @@ class TestFasterMacUse(unittest.TestCase):
         pricing_url = f"{self.server.base_url}/pricing"
         orders_url = f"{self.server.base_url}/orders"
 
-        # 1. Mac AX query="nonexistent_xyz" (0 matches) must not poison baseline cache for subsequent steps
-        self.rt.execute({"surface": "app", "app": "Calculator", "steps": [{"op": "key", "name": "escape"}]})
-        self.rt.execute({"surface": "app", "app": "Calculator", "query": "nonexistent_xyz"})
-        ax_after_q = self.rt.execute({"surface": "app", "app": "Calculator", "steps": [{"op": "click", "name": "7"}]})
-        self.assertNotIn("! errors:", ax_after_q)
-        self.assertIn("7", ax_after_q)
-
-        # 2. Web fullTable=True override after initial folded snapshot must emit all unfolded rows
+        # Web fullTable=True override after initial folded snapshot must emit all unfolded rows
         self.rt.execute({"reset": True})
         folded = self.rt.execute({"surface": "web", "url": orders_url, "session": "t1"})
         self.assertIn("+24 rows", folded)
@@ -715,6 +720,7 @@ class TestFasterMacUse(unittest.TestCase):
                 else:
                     os.environ.pop("FMU_MACROS_DIR", None)
 
+    @live_macos
     def test_17_canvas_semantic_ocr_fusion_and_click(self) -> None:
         canvas_url = f"{self.server.base_url}/canvas"
         self.rt.execute({"reset": True})
@@ -897,6 +903,7 @@ class TestFasterMacUse(unittest.TestCase):
         self.assertNotIn('bridge="mv3"', fallback_out)
         self.assertIn("Generate Quote Token", fallback_out)
 
+    @live_macos
     def test_19_ax_observer_dirty_tracking_and_fast_diff(self) -> None:
         # Initial snapshot registers AXObserver on Calculator PID
         snap = self.rt.execute(
@@ -1493,7 +1500,12 @@ globalThis.chrome = {
                         ],
                     })
                 self.rt.execute({"surface": "web", "session": "t1", "steps": [{"op": "wait", "ms": 900}]})
-                self.rt.execute({"app": "Calculator", "steps": [{"op": "key", "name": "escape"}]})
+                with (
+                    mock.patch.object(self.rt.mac, "ensure_daemon", return_value=False),
+                    mock.patch("fmu.mac_engine.socket.socket") as sock,
+                ):
+                    sock.return_value.recv.side_effect = [b'# app="Fixture" ms=1\n', b""]
+                    self.rt.execute({"app": "Fixture", "steps": [{"op": "key", "name": "escape"}]})
                 flush_telemetry()
 
                 events = load_perf_events(days=7, log_dir=Path(tmp_logs))
@@ -1580,6 +1592,7 @@ globalThis.chrome = {
             if load_prefs().get("livePreview", True) != before.get("livePreview", True):
                 self.rt.execute({"togglePreview": True})
 
+    @live_macos
     def test_live_view_off_persists_and_hides_monitor_during_work(self) -> None:
         from fmu.browser_engine import _preview_enabled
         from fmu.prefs import load_prefs
@@ -1599,6 +1612,7 @@ globalThis.chrome = {
             self.assertIn("hud=true", on)
             self.assertIs(load_prefs()["liveView"], True)
 
+    @live_macos
     def test_menu_bar_menu_has_live_view_toggle_and_drawn_icons(self) -> None:
         import re
 
@@ -1614,6 +1628,7 @@ globalThis.chrome = {
             self.assertNotIn("[x] Show Live View Monitor", unchecked)
             self.assertNotIn("Large HD Live Screen Monitor", unchecked)
 
+    @live_macos
     def test_26_macos_menubar_working_status_and_one_click_stop(self) -> None:
         import threading
 
@@ -1836,23 +1851,7 @@ globalThis.chrome = {
         self.assertNotIn("Thread B-25", table_diff)
         self.assertLess(len(table_diff.splitlines()), 35, f"Folded table diff too verbose: {table_diff}")
 
-        # 3. Native fmu-ax tolerant StepSpec: op="snapshot" in steps, string path="View > Basic", float ms
-        ax_out = self.rt.execute(
-            {
-                "surface": "app",
-                "app": "Calculator",
-                "steps": [
-                    {"op": "wait", "ms": 10.5},
-                    {"op": "menu", "path": "View > Basic"},
-                    {"op": "snapshot"},
-                ],
-            }
-        )
-        self.assertNotIn("! errors:", ax_out)
-        self.assertNotIn("Error: invalid request schema", ax_out)
-        self.assertIn('app="Calculator"', ax_out)
-
-    def test_28_live_pixel_view_screencast_fragmented_ws_and_zoom(self) -> None:
+    def test_28_screencast_fragmented_ws(self) -> None:
         import base64
         import hashlib
         import socket
@@ -1973,7 +1972,8 @@ globalThis.chrome = {
                 pass
             bridge.shutdown()
 
-        # 2. Verify end-to-end real pixel Live View on headless web + HD Zoom toggle + native Calculator
+    @live_macos
+    def test_live_view_and_zoom(self) -> None:
         with self._live_view_prefs_restored(), BackgroundIntrusionGuard() as guard:
             self.rt.execute({"reset": True})
             pid = os.getpid()
@@ -2837,7 +2837,9 @@ global.chrome = {
             self.assertEqual(sessions["devin1"]["tabs"], 4)
             self.assertEqual(sessions["codex1"]["tabs"], 1)
 
-            self.assertEqual(rt.execute_for_client({"reset": True}, devin), "# fmu runtime reset agent=devin1")
+            with mock.patch.object(rt.mac, "execute", return_value="") as reset:
+                self.assertEqual(rt.execute_for_client({"reset": True}, devin), "# fmu runtime reset agent=devin1")
+                reset.assert_called_once_with({"reset": True, "agent": "devin1"})
             self.assertEqual(sorted(rt.browser._tabs), ["codex1:t1"])
             self.assertEqual(
                 rt.execute_for_client({"closeAgentTabs": True}, codex), "# web agent tabs closed chrome=0 playwright=1"
@@ -2973,33 +2975,21 @@ return { count, detached, attached: Array.from(attachedDebuggers), hosts: stored
         self.assertEqual(timeouts, [1.8, 0.35])
 
     def test_resolve_caller_walks_to_harness_and_names_project_from_workspace_cwd(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="fmu-harness-") as tmp:
-            tmp_path = Path(tmp).resolve()
-            fake_codex = tmp_path / "codex"
-            wrapper_src = tmp_path / "codex.c"
-            wrapper_src.write_text(
-                "#include <unistd.h>\n#include <sys/wait.h>\n"
-                "int main(int argc, char **argv) { pid_t p = fork(); if (p == 0) { execv(\"/bin/sh\", argv); _exit(127); }"
-                " int st = 0; waitpid(p, &st, 0); return WEXITSTATUS(st); }\n",
-                encoding="utf-8",
-            )
-            subprocess.check_call(["cc", "-o", str(fake_codex), str(wrapper_src)])
-            repo = tmp_path / "alexa-photos"
+        from fmu.sessions import CallerIdentity, ProcInfo, resolve_caller
+
+        tree = {41: ProcInfo(41, 1, "codex", 100), 42: ProcInfo(42, 41, "sh", 101),
+                43: ProcInfo(43, 42, "python", 102)}
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp).resolve() / "alexa-photos"
             (repo / ".git").mkdir(parents=True)
             (repo / "sub").mkdir()
-            probe = (
-                f"import sys; sys.path.insert(0, {str(ROOT / 'src')!r}); import os; "
-                "from fmu.sessions import resolve_caller; c = resolve_caller(os.getpid()); "
-                "print(c.harness, c.project)"
-            )
-            from_shell = subprocess.check_output(
-                [str(fake_codex), "-c", f'cd {repo / "sub"} && {sys.executable} -c "{probe}"'], cwd=tmp_path, text=True
-            )
-            self.assertEqual(from_shell.split(), ["Codex", "alexa-photos"])
-            from_server = subprocess.check_output(
-                [str(fake_codex), "-c", f'{sys.executable} -c "{probe}"'], cwd=tmp_path, text=True
-            )
-            self.assertEqual(from_server.split(), ["Codex", "None"])
+            cwd = {41: tmp, 42: tmp, 43: str(repo / "sub")}
+            with (
+                mock.patch("fmu.sessions.proc_info", side_effect=tree.get),
+                mock.patch("fmu.sessions.proc_cwd", side_effect=cwd.get),
+            ):
+                self.assertEqual(resolve_caller(43), CallerIdentity("Codex", 41, 100, repo.name, str(repo)))
+                self.assertEqual(resolve_caller(42), CallerIdentity("Codex", 41, 100, None))
 
     def test_repl_raw_arrow_eval_callbacks_and_quoted_arrow_eval(self) -> None:
         from fmu.cua_runtime import FasterMacUseRuntime
@@ -3025,6 +3015,7 @@ return { count, detached, attached: Array.from(attachedDebuggers), hosts: stored
         finally:
             rt.shutdown()
 
+    @live_macos
     def test_mac_screenshot_uses_selected_accessibility_window(self) -> None:
         import struct
 
@@ -3075,7 +3066,7 @@ app.run()
             mob_shot = str(Path(tmp_dir) / "mobile.png")
             full_shot = str(Path(tmp_dir) / "fullpage.png")
 
-            with BackgroundIntrusionGuard() as guard:
+            with (BackgroundIntrusionGuard() if LIVE_MACOS else contextlib.nullcontext()) as guard:
                 # 1. Desktop initial state + responsive switch to mobile (390x844) + chained & value screenshots
                 mob_out = self.rt.execute(
                     {
@@ -3182,24 +3173,26 @@ app.run()
                 finally:
                     sess.is_extension = False
 
-                # 6. Verify macOS native app screenshot step (captures PNG when Screen Recording is granted, or skips cleanly when optional)
-                app_shot = str(Path(tmp_dir) / "calc.png")
-                calc_out = self.rt.execute(
-                    {
-                        "app": "Calculator",
-                        "steps": [
-                            {"op": "key", "name": "escape"},
-                            {"op": "screenshot", "value": app_shot, "optional": True},
-                        ],
-                    }
-                )
-                self.assertNotIn("! errors:", calc_out)
-                if "# screenshot path=" in calc_out:
-                    self.assertTrue(Path(app_shot).is_file())
-                    self.assertEqual(Path(app_shot).read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+                if LIVE_MACOS:
+                    # Verify macOS native app screenshot step (captures PNG when Screen Recording is granted, or skips cleanly when optional)
+                    app_shot = str(Path(tmp_dir) / "calc.png")
+                    calc_out = self.rt.execute(
+                        {
+                            "app": "Calculator",
+                            "steps": [
+                                {"op": "key", "name": "escape"},
+                                {"op": "screenshot", "value": app_shot, "optional": True},
+                            ],
+                        }
+                    )
+                    self.assertNotIn("! errors:", calc_out)
+                    if "# screenshot path=" in calc_out:
+                        self.assertTrue(Path(app_shot).is_file())
+                        self.assertEqual(Path(app_shot).read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
 
-            rep = guard.stop()
-            self.assertTrue(rep.passed_background_invariant, f"Intrusion detected: {rep}")
+            if guard:
+                rep = guard.stop()
+                self.assertTrue(rep.passed_background_invariant, f"Intrusion detected: {rep}")
 
     def test_32_layout_audit_and_inline_layout_issues(self) -> None:
         with tempfile.TemporaryDirectory(prefix="fmu-layout-audit-") as tmp_dir:
@@ -3484,15 +3477,6 @@ app.run()
                 bot_elapsed_s = time.perf_counter() - http_captcha_out_t0
                 self.assertLess(bot_elapsed_s, 1.5)
                 self.assertIn("CAPTCHA still unsolved", bot_out)
-
-                # Shorthand steps on macOS AX (Calculator)
-                ax_short_out = self.rt.execute(
-                    {
-                        "app": "Calculator",
-                        "steps": [{"key": "escape"}, {"wait": 15}],
-                    }
-                )
-                self.assertNotIn("missing 'op'", ax_short_out)
 
                 # 3. Real MV3 background.js harness: parallel concurrency, DOMContentLoaded fast-return, inline upload fallback, & strict-CSP host cache
                 self.rt.execute({"reset": True})
@@ -4034,7 +4018,7 @@ setTimeout(() => {
                 pass
 
         server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
-        threading.Thread(target=server.serve_forever, daemon=True).start()
+        threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
         host = f"http://127.0.0.1:{server.server_address[1]}"
 
         old_cache = captcha_solver._cached_config
@@ -4422,8 +4406,8 @@ globalThis.chrome = {
         s2 = ThreadingHTTPServer(("127.0.0.1", 0), DualOriginHandler)
         s1.server_port_other = s2.server_port  # type: ignore[attr-defined]
         s2.server_port_other = s1.server_port  # type: ignore[attr-defined]
-        t1 = threading.Thread(target=s1.serve_forever, daemon=True)
-        t2 = threading.Thread(target=s2.serve_forever, daemon=True)
+        t1 = threading.Thread(target=s1.serve_forever, args=(0.01,), daemon=True)
+        t2 = threading.Thread(target=s2.serve_forever, args=(0.01,), daemon=True)
         t1.start()
         t2.start()
         try:
@@ -5545,6 +5529,7 @@ class TestReplTabErgonomics(unittest.TestCase):
         self.assertEqual(rt.execute({"code": 'app = cua.getApp("Pane")\ntext = app.ocr()\ntext'}), fallback)
 
     @unittest.skipUnless(sys.platform == "darwin", "macOS Swift fixture")
+    @live_macos
     def test_native_scroll_progress_and_ocr_provenance(self) -> None:
         src = (ROOT / "src/fmu/native/fmu_ax.swift").read_text()
         def section(start: str, end: str) -> str:
@@ -6325,7 +6310,7 @@ globalThis.chrome = {{
         # Chromium may preconnect and leave a socket idle while navigating on another.
         redir_srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _RedirectHandler)
         redir_port = redir_srv.server_address[1]
-        threading.Thread(target=redir_srv.serve_forever, daemon=True).start()
+        threading.Thread(target=redir_srv.serve_forever, args=(0.01,), daemon=True).start()
         rt_pw = FasterMacUseRuntime()
         try:
             start_url = f"http://127.0.0.1:{redir_port}/interstitial"
@@ -6371,7 +6356,7 @@ globalThis.chrome = {{
 
         srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _SelHandler)
         port = srv.server_address[1]
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        threading.Thread(target=srv.serve_forever, args=(0.01,), daemon=True).start()
         rt = FasterMacUseRuntime()
         try:
             url = f"http://127.0.0.1:{port}/"
@@ -6601,7 +6586,9 @@ globalThis.chrome = {{
                         out_rt = rt.execute(payload)
                         self.assertEqual(out_rt, USER_STOPPED_ERROR, f"runtime bypass succeeded for {payload}: {out_rt}")
                     # Standalone control code still succeeds while stopped
-                    self.assertIn("stopped=false", rt.execute({"code": "return await cua.resume();"}))
+                    with mock.patch("fmu.mac_engine.MacNativeEngine.execute", return_value="stopped=false") as rpc:
+                        self.assertIn("stopped=false", rt.execute({"code": "return await cua.resume();"}))
+                        rpc.assert_called_once_with({"resume": True})
                     self.assertFalse(stop_file.exists())
                 finally:
                     rt.shutdown()

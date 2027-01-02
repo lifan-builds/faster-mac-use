@@ -60,7 +60,8 @@ def test_unknown_target_reloads_and_blocked_challenge_stops():
 
     with patch.object(
         captcha_vision, "_round", lambda *a: {"done": True, "action": "reload", "type": "selection_3x3"}
-    ), patch.object(captcha_vision, "_trace", lambda row: None), patch.object(captcha_vision.time, "sleep", lambda s: None):
+    ), patch.object(captcha_vision, "_trace", lambda row: None), patch.object(captcha_vision, "time") as clock:
+        clock.monotonic.side_effect = range(30)
         res = captcha_vision.solve_recaptcha_grid(lambda: next(frames), lambda x, y: clicks.append((x, y)), lambda: False, time.monotonic() + 30)
     assert clicks[0] == (300.0, 600.0)
     assert res["solved"] is False

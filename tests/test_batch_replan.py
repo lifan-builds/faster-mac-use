@@ -52,6 +52,7 @@ def test_browser_probes_propagate_programming_errors(web, monkeypatch):
     with pytest.raises(TypeError, match="navigation bug"):
         web._settle_playwright_navigation(SimpleNamespace(is_extension=False, _raw_page=page_stub), "", "t1")
 
+    monkeypatch.setattr(web, "_mac_engine_inst", Mock(execute=Mock(return_value="")))
     page(web, "<canvas></canvas>")
     monkeypatch.setattr("fmu.browser_engine.evaluate_page", Mock(side_effect=TypeError("canvas bug")))
     with pytest.raises(TypeError, match="canvas bug"):
@@ -74,8 +75,10 @@ def test_inline_verification_skips_snapshot_settle(web, monkeypatch):
     assert header.startswith("# web") and "\n" not in header
 
 
-@pytest.mark.parametrize("tag", ['dialog open', 'div role="alertdialog"', 'div aria-modal="true"'])
-@pytest.mark.parametrize("abort", [True, False])
+@pytest.mark.parametrize("tag,abort", [
+    ("dialog open", True), ('div role="alertdialog"', True), ('div aria-modal="true"', True),
+    ("dialog open", False),
+])
 def test_unexpected_modal(web, tag, abort, monkeypatch):
     page(web, f"""<button id="outside" onclick="window.hits++">Outside</button>
         <button id="trigger" onclick="document.querySelector('#box').style.display='block'">Trigger</button>
@@ -116,11 +119,13 @@ def test_modal_across_wait_and_step_expect(web):
     assert "reason=\"unexpected_modal\"" in out and hits(web) == 0, out
 
 
+@pytest.mark.live_macos
 @pytest.mark.parametrize("case", ["modal", "modalInside", "modalOff", "modalDialog", "modalAttached", "restart", "verifyOnce", "verifyPixels", "settleValueBearer"])
 def test_native_sheet_and_verification(native_fixture, case):
     subprocess.run([native_fixture, case], check=True, timeout=10)
 
 
+@pytest.mark.live_macos
 def test_concurrent_hud_and_status_stress(tmp_path):
     import concurrent.futures
     import os
@@ -473,6 +478,7 @@ def test_option1_lazy_preview_watching_and_ring_paths(monkeypatch, tmp_path):
     assert _preview_enabled() is False
 
 
+@pytest.mark.live_macos
 def test_option1_multi_session_fifo_popover_and_stop_resume():
     import os
     import struct

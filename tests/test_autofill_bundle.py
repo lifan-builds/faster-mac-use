@@ -471,6 +471,15 @@ def test_cli_autofill_plan_snapshot_html_stdin_and_help(
     assert fields_only[0]["autocomplete"] == "postal-code"
 
 
+@pytest.fixture(scope="module")
+def checkout_runtime():
+    rt = FasterMacUseRuntime()
+    try:
+        yield rt
+    finally:
+        rt.shutdown()
+
+
 @pytest.fixture
 def checkout_origin(tmp_path: Path) -> Iterator[str]:
     html_doc = """<!doctype html>
@@ -497,7 +506,7 @@ def checkout_origin(tmp_path: Path) -> Iterator[str]:
     (tmp_path / "checkout.html").write_text(html_doc, encoding="utf-8")
     handler = partial(SimpleHTTPRequestHandler, directory=tmp_path)
     with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
-        thread = Thread(target=server.serve_forever)
+        thread = Thread(target=server.serve_forever, args=(0.01,))
         thread.start()
         try:
             yield f"http://127.0.0.1:{server.server_port}"
@@ -506,11 +515,11 @@ def checkout_origin(tmp_path: Path) -> Iterator[str]:
             thread.join()
 
 
-def test_reuse_root_url_only_fills_the_requested_origin(checkout_origin: str, tmp_path: Path) -> None:
-    rt = FasterMacUseRuntime()
+def test_reuse_root_url_only_fills_the_requested_origin(checkout_origin: str, checkout_runtime, tmp_path: Path) -> None:
+    rt = checkout_runtime
     (tmp_path / "index.html").write_bytes((tmp_path / "checkout.html").read_bytes())
     with ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=tmp_path)) as other:
-        thread = Thread(target=other.serve_forever)
+        thread = Thread(target=other.serve_forever, args=(0.01,))
         thread.start()
         try:
             a = rt.cua.createBrowserTab("headless", checkout_origin + "/checkout.html")
@@ -520,13 +529,13 @@ def test_reuse_root_url_only_fills_the_requested_origin(checkout_origin: str, tm
             assert b.evalValue("document.querySelector('#fn').value") == "blue"
             assert a.evalValue("document.querySelector('#fn').value") == ""
         finally:
-            rt.shutdown()
+            rt.execute({"reset": True})
             other.shutdown()
             thread.join()
 
 
-def test_lookup_and_fresh_plan_follow_live_origin(checkout_origin: str) -> None:
-    rt = FasterMacUseRuntime()
+def test_lookup_and_fresh_plan_follow_live_origin(checkout_origin: str, checkout_runtime) -> None:
+    rt = checkout_runtime
     other = checkout_origin.replace("127.0.0.1", "localhost")
     try:
         b = rt.cua.createBrowserTab("headless", other + "/checkout.html")
@@ -553,7 +562,7 @@ def test_lookup_and_fresh_plan_follow_live_origin(checkout_origin: str) -> None:
             a.applyAutofill(old, {old["fields"][0]["uid"]: "stale"}).diff()
         assert a.evalValue("document.querySelector('#fn').value") == "blue"
     finally:
-        rt.shutdown()
+        rt.execute({"reset": True})
 
 
 def test_form_steps_use_the_explicit_tab_and_stop_on_failure(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -699,8 +708,8 @@ def test_homebrew_installs_runtime_dependencies() -> None:
         assert re.match(r"[\w.-]+", spec)[0].lower() in resources
 
 
-def test_autofill_plan_keeps_session_and_checks_nested_origins(checkout_origin: str) -> None:
-    rt = FasterMacUseRuntime()
+def test_autofill_plan_keeps_session_and_checks_nested_origins(checkout_origin: str, checkout_runtime) -> None:
+    rt = checkout_runtime
     try:
         url = checkout_origin + "/checkout.html"
         first = rt.cua.createBrowserTab("headless", url)
@@ -718,11 +727,11 @@ def test_autofill_plan_keeps_session_and_checks_nested_origins(checkout_origin: 
         with pytest.raises(ValueError, match="conflicting autofill target origins"):
             first.prepareAutofill({"targetOrigin": url}, target_origin="http://127.0.0.1:1")
     finally:
-        rt.shutdown()
+        rt.execute({"reset": True})
 
 
-def test_implicit_upload_cannot_skip_a_split_wait(checkout_origin: str, tmp_path: Path) -> None:
-    rt = FasterMacUseRuntime()
+def test_implicit_upload_cannot_skip_a_split_wait(checkout_origin: str, checkout_runtime, tmp_path: Path) -> None:
+    rt = checkout_runtime
     try:
         tab = rt.cua.createBrowserTab("headless", checkout_origin + "/checkout.html")
         tab.evalValue("""() => {
@@ -769,7 +778,7 @@ def test_implicit_upload_cannot_skip_a_split_wait(checkout_origin: str, tmp_path
             assert tab.evalValue("document.querySelector('#file').files[0].name") == file.name
         assert tab.evalValue("fileCounts") == [1, 1, 1]
     finally:
-        rt.shutdown()
+        rt.execute({"reset": True})
 
 
 def test_declarative_form_checks_choices_before_submit_and_suffix(
@@ -817,8 +826,8 @@ def test_declarative_form_checks_choices_before_submit_and_suffix(
         rt.shutdown()
 
 
-def test_declarative_form_rechecks_fields_and_native_validity(checkout_origin: str) -> None:
-    rt = FasterMacUseRuntime()
+def test_declarative_form_rechecks_fields_and_native_validity(checkout_origin: str, checkout_runtime) -> None:
+    rt = checkout_runtime
     try:
         tab = rt.cua.createBrowserTab("headless", checkout_origin + "/checkout.html")
         tab.evalValue("""() => {
@@ -859,11 +868,11 @@ def test_declarative_form_rechecks_fields_and_native_validity(checkout_origin: s
         choose("abc")
         assert tab.evalValue("[clicks, submits, invalid]") == [2, 2, 2]
     finally:
-        rt.shutdown()
+        rt.execute({"reset": True})
 
 
-def test_editor_and_input_listeners_must_accept_the_value_before_click(checkout_origin: str) -> None:
-    rt = FasterMacUseRuntime()
+def test_editor_and_input_listeners_must_accept_the_value_before_click(checkout_origin: str, checkout_runtime) -> None:
+    rt = checkout_runtime
     try:
         tab = rt.cua.createBrowserTab("headless", checkout_origin + "/checkout.html")
         tab.evalValue("""() => {
@@ -890,13 +899,13 @@ def test_editor_and_input_listeners_must_accept_the_value_before_click(checkout_
         assert tab.evalValue("document.querySelector('#valid').innerText") == "blue\nred"
         assert tab.evalValue("clicks") == 1
     finally:
-        rt.shutdown()
+        rt.execute({"reset": True})
 
 
-def test_plain_form_rechecks_earlier_writes_and_native_submission(checkout_origin: str) -> None:
+def test_plain_form_rechecks_earlier_writes_and_native_submission(checkout_origin: str, checkout_runtime) -> None:
     from playwright.sync_api import Error as PlaywrightError
 
-    rt = FasterMacUseRuntime()
+    rt = checkout_runtime
     try:
         tab = rt.cua.createBrowserTab("headless", checkout_origin + "/checkout.html")
         tab.evalValue("""() => {
@@ -957,11 +966,11 @@ def test_plain_form_rechecks_earlier_writes_and_native_submission(checkout_origi
         tab.fill("#fn", "blue").click("#pay-btn").click("#after").diff()
         assert tab.evalValue("[submits, after, invalid]") == [2, 2, 3]
     finally:
-        rt.shutdown()
+        rt.execute({"reset": True})
 
 
-def test_prepare_and_lookup_share_mode_and_path_filters(checkout_origin: str) -> None:
-    rt = FasterMacUseRuntime()
+def test_prepare_and_lookup_share_mode_and_path_filters(checkout_origin: str, checkout_runtime) -> None:
+    rt = checkout_runtime
     try:
         url = checkout_origin + "/checkout.html"
         tab = rt.cua.createBrowserTab("headless", url)
@@ -982,11 +991,11 @@ def test_prepare_and_lookup_share_mode_and_path_filters(checkout_origin: str) ->
         assert rt.cua.getTab(tab.tab_id, url=url) is tab
         assert rt.cua.createBrowserTab({**opts, "requireExtension": False}) is tab
     finally:
-        rt.shutdown()
+        rt.execute({"reset": True})
 
 
-def test_prepared_fields_cannot_follow_in_place_changes(checkout_origin: str) -> None:
-    rt = FasterMacUseRuntime()
+def test_prepared_fields_cannot_follow_in_place_changes(checkout_origin: str, checkout_runtime) -> None:
+    rt = checkout_runtime
     try:
         tab = rt.cua.createBrowserTab("headless", checkout_origin + "/checkout.html")
         tab.evalValue("window.writes = 0; document.addEventListener('input', () => writes++)")
@@ -1006,11 +1015,11 @@ def test_prepared_fields_cannot_follow_in_place_changes(checkout_origin: str) ->
         tab.applyAutofill(tab.prepareAutofill(), {"email": "ada@example.test"}).diff()
         assert tab.evalValue("document.querySelector('#email').value") == "ada@example.test"
     finally:
-        rt.shutdown()
+        rt.execute({"reset": True})
 
 
-def test_prepared_wrapped_input_matches_live_target(checkout_origin: str) -> None:
-    rt = FasterMacUseRuntime()
+def test_prepared_wrapped_input_matches_live_target(checkout_origin: str, checkout_runtime) -> None:
+    rt = checkout_runtime
     try:
         tab = rt.cua.createBrowserTab("headless", checkout_origin + "/checkout.html")
         tab.evalValue("""() => {
@@ -1074,11 +1083,11 @@ def test_prepared_wrapped_input_matches_live_target(checkout_origin: str) -> Non
             tab.applyAutofill(swap_plan, {swap_field["uid"]: "ada@example.test"}).click("#swap-after").diff()
         assert tab.evalValue("[document.querySelector('#swap-live').value, swapNext]") == ["", 0]
     finally:
-        rt.shutdown()
+        rt.execute({"reset": True})
 
 
-def test_declarative_webmcp_enforces_form_owner(checkout_origin: str) -> None:
-    rt = FasterMacUseRuntime()
+def test_declarative_webmcp_enforces_form_owner(checkout_origin: str, checkout_runtime) -> None:
+    rt = checkout_runtime
     try:
         tab = rt.cua.createBrowserTab("headless", checkout_origin + "/checkout.html")
         tab.evalValue("""() => {
@@ -1127,11 +1136,11 @@ def test_declarative_webmcp_enforces_form_owner(checkout_origin: str) -> None:
             tab.callTool("checkout", {"first_name": "Grace"}).diff()
             assert tab.evalValue("[!!window.__submitted, submittedFirst]") == [True, "Grace"]
     finally:
-        rt.shutdown()
+        rt.execute({"reset": True})
 
 
-def test_prepared_fields_ignore_presentation_changes(checkout_origin: str) -> None:
-    rt = FasterMacUseRuntime()
+def test_prepared_fields_ignore_presentation_changes(checkout_origin: str, checkout_runtime) -> None:
+    rt = checkout_runtime
     try:
         tab = rt.cua.createBrowserTab("headless", checkout_origin + "/checkout.html")
         tab.evalValue("""() => {
@@ -1173,11 +1182,11 @@ def test_prepared_fields_ignore_presentation_changes(checkout_origin: str) -> No
         tab.applyAutofill(plan, {"ret": "ada@example.test"}).diff()
         assert tab.evalValue("document.querySelector('#ret').value") == "ada@example.test"
     finally:
-        rt.shutdown()
+        rt.execute({"reset": True})
 
 
-def test_plain_focus_keeps_the_original_control_and_prepared_focus_checks_identity(checkout_origin: str) -> None:
-    rt = FasterMacUseRuntime()
+def test_plain_focus_keeps_the_original_control_and_prepared_focus_checks_identity(checkout_origin: str, checkout_runtime) -> None:
+    rt = checkout_runtime
     try:
         tab = rt.cua.createBrowserTab("headless", checkout_origin + "/checkout.html")
         for control in ('<input>', '<select><option></option><option>Boston</option></select>'):
@@ -1217,11 +1226,11 @@ def test_plain_focus_keeps_the_original_control_and_prepared_focus_checks_identi
                 tab.fill("#field", "blocked").diff()
             assert tab.evalValue("document.querySelector('#field').value") == ""
     finally:
-        rt.shutdown()
+        rt.execute({"reset": True})
 
 
-def test_native_validation_survives_clobbered_novalidate_input(checkout_origin: str) -> None:
-    rt = FasterMacUseRuntime()
+def test_native_validation_survives_clobbered_novalidate_input(checkout_origin: str, checkout_runtime) -> None:
+    rt = checkout_runtime
     try:
         tab = rt.cua.createBrowserTab("headless", checkout_origin + "/checkout.html")
         tab.evalValue("""() => {
@@ -1251,11 +1260,11 @@ def test_native_validation_survives_clobbered_novalidate_input(checkout_origin: 
             action()
             assert tab.evalValue("[!!window.__submitted, nextClicks]") == [True, idx]
     finally:
-        rt.shutdown()
+        rt.execute({"reset": True})
 
 
-def test_form_target_allows_same_document_spa_steps(checkout_origin: str) -> None:
-    rt = FasterMacUseRuntime()
+def test_form_target_allows_same_document_spa_steps(checkout_origin: str, checkout_runtime) -> None:
+    rt = checkout_runtime
     try:
         url = checkout_origin + "/checkout.html"
         tab = rt.cua.createBrowserTab("headless", url)
@@ -1333,11 +1342,11 @@ def test_form_target_allows_same_document_spa_steps(checkout_origin: str) -> Non
             assert not res.get("errors"), (phase, res)
             assert tab.evalValue("[location.pathname, document.querySelector('#ed').innerText]") == ["/address", "blue"]
     finally:
-        rt.shutdown()
+        rt.execute({"reset": True})
 
 
-def test_plain_submit_checks_blur_disabled_and_trusted_clicks(checkout_origin: str) -> None:
-    rt = FasterMacUseRuntime()
+def test_plain_submit_checks_blur_disabled_and_trusted_clicks(checkout_origin: str, checkout_runtime) -> None:
+    rt = checkout_runtime
     try:
         tab = rt.cua.createBrowserTab("headless", checkout_origin + "/checkout.html")
         tab.evalValue("""() => {
@@ -1375,11 +1384,11 @@ def test_plain_submit_checks_blur_disabled_and_trusted_clicks(checkout_origin: s
                 tab.fill("#fn", "Ada").click("#pay-btn").click("#after").diff()
         assert tab.evalValue("[!!window.__submitted, submitClicks, nextClicks]") == [False, 0, 0]
     finally:
-        rt.shutdown()
+        rt.execute({"reset": True})
 
 
-def test_autofill_choices_require_exact_checked_state(checkout_origin: str) -> None:
-    rt = FasterMacUseRuntime()
+def test_autofill_choices_require_exact_checked_state(checkout_origin: str, checkout_runtime) -> None:
+    rt = checkout_runtime
     try:
         tab = rt.cua.createBrowserTab("headless", checkout_origin + "/checkout.html")
         tab.evalValue("""() => {
@@ -1405,11 +1414,11 @@ def test_autofill_choices_require_exact_checked_state(checkout_origin: str) -> N
                 tab.applyAutofill(plan, {"fn": "Ada", field: True}).click("#pay-btn").diff()
         assert not tab.evalValue("!!window.__submitted")
     finally:
-        rt.shutdown()
+        rt.execute({"reset": True})
 
 
-def test_matched_rows_keep_their_source_document(checkout_origin: str) -> None:
-    rt = FasterMacUseRuntime()
+def test_matched_rows_keep_their_source_document(checkout_origin: str, checkout_runtime) -> None:
+    rt = checkout_runtime
     try:
         url = checkout_origin + "/checkout.html"
         tab = rt.cua.createBrowserTab("headless", url)
@@ -1444,11 +1453,11 @@ def test_matched_rows_keep_their_source_document(checkout_origin: str) -> None:
         tab.applyAutofill([{**raw[0], "field_id": "city"}], {"contact": "Boston"}).diff()
         assert tab.evalValue("document.querySelector('#city').value") == "Boston"
     finally:
-        rt.shutdown()
+        rt.execute({"reset": True})
 
 
-def test_queued_tool_keeps_origin_after_lookup_or_prepare(checkout_origin: str) -> None:
-    rt = FasterMacUseRuntime()
+def test_queued_tool_keeps_origin_after_lookup_or_prepare(checkout_origin: str, checkout_runtime) -> None:
+    rt = checkout_runtime
     try:
         url = checkout_origin + "/checkout.html"
         tab = rt.cua.createBrowserTab("headless", url)
@@ -1472,11 +1481,11 @@ def test_queued_tool_keeps_origin_after_lookup_or_prepare(checkout_origin: str) 
                 tab.diff()
             assert tab.evalValue("[document.querySelector('#fn').value, !!window.__submitted]") == ["", False]
     finally:
-        rt.shutdown()
+        rt.execute({"reset": True})
 
 
-def test_live_plan_requires_same_document(checkout_origin: str) -> None:
-    rt = FasterMacUseRuntime()
+def test_live_plan_requires_same_document(checkout_origin: str, checkout_runtime) -> None:
+    rt = checkout_runtime
     try:
         tab = rt.cua.createBrowserTab("headless", "about:blank")
         with pytest.raises(ValueError, match="HTTP"):
@@ -1495,12 +1504,12 @@ def test_live_plan_requires_same_document(checkout_origin: str) -> None:
         tab.applyAutofill(tab.prepareAutofill(), values).diff()
         assert tab.evalValue("document.querySelector('#fn').value") == "dummy"
     finally:
-        rt.shutdown()
+        rt.execute({"reset": True})
 
 
-def test_rejected_fields_files_and_macros_stop_before_click(checkout_origin: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_rejected_fields_files_and_macros_stop_before_click(checkout_origin: str, checkout_runtime, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FMU_MACROS_DIR", str(tmp_path / "macros"))
-    rt = FasterMacUseRuntime()
+    rt = checkout_runtime
     try:
         tab = rt.cua.createBrowserTab("headless", checkout_origin + "/checkout.html")
         tab.evalValue("""() => {
@@ -1536,11 +1545,11 @@ def test_rejected_fields_files_and_macros_stop_before_click(checkout_origin: str
         assert tab.evalValue("window.clicks") == 0
         assert tab.evalValue("document.querySelector('#st').value") == ""
     finally:
-        rt.shutdown()
+        rt.execute({"reset": True})
 
 
-def test_form_steps_check_origin_and_stop_before_submit(checkout_origin: str) -> None:
-    rt = FasterMacUseRuntime()
+def test_form_steps_check_origin_and_stop_before_submit(checkout_origin: str, checkout_runtime) -> None:
+    rt = checkout_runtime
     try:
         tab = rt.cua.createBrowserTab("headless", f"{checkout_origin}/checkout.html")
         req = {"session": tab.tab_id, "mode": "headless", "targetOrigin": checkout_origin}
@@ -1558,11 +1567,11 @@ def test_form_steps_check_origin_and_stop_before_submit(checkout_origin: str) ->
         assert tab.evalValue("document.querySelector('#fn').value") == "dummy"
         assert tab.evalValue("!!window.__submitted") is False
     finally:
-        rt.shutdown()
+        rt.execute({"reset": True})
 
 
-def test_queued_fill_and_autofill_keep_original_origin(checkout_origin: str) -> None:
-    rt = FasterMacUseRuntime()
+def test_queued_fill_and_autofill_keep_original_origin(checkout_origin: str, checkout_runtime) -> None:
+    rt = checkout_runtime
     try:
         tab = rt.cua.createBrowserTab("headless", f"{checkout_origin}/checkout.html")
         plan = tab.prepareAutofill(targetOrigin=checkout_origin)
@@ -1579,12 +1588,12 @@ def test_queued_fill_and_autofill_keep_original_origin(checkout_origin: str) -> 
         assert tab.evalValue("document.querySelector('#fn').value") == ""
         assert tab.evalValue("!!window.__submitted") is False
     finally:
-        rt.shutdown()
+        rt.execute({"reset": True})
 
 
-def test_runtime_repl_and_headless_live_dom_roundtrip(checkout_origin: str) -> None:
+def test_runtime_repl_and_headless_live_dom_roundtrip(checkout_origin: str, checkout_runtime) -> None:
     checkout_url = f"{checkout_origin}/checkout.html"
-    rt = FasterMacUseRuntime()
+    rt = checkout_runtime
     rt._is_mcp_stdio = False
     try:
         # Turn 1: Fused createBrowserTab + prepareAutofill
@@ -1679,7 +1688,7 @@ def test_runtime_repl_and_headless_live_dom_roundtrip(checkout_origin: str) -> N
                 }
             )
     finally:
-        rt.shutdown()
+        rt.execute({"reset": True})
 
 
 def test_cross_repo_contract_with_agent_autofill_broker_when_available() -> None:
@@ -2287,8 +2296,8 @@ def test_username_single_text_before_unique_password_fallback_and_ambiguity() ->
         autofill_bridge._handle_targets(text_after_password, ["username"], None, None)
 
 
-def test_form_fingerprint_cache_hit_invalidation_and_value_isolation(checkout_origin: str) -> None:
-    rt = FasterMacUseRuntime()
+def test_form_fingerprint_cache_hit_invalidation_and_value_isolation(checkout_origin: str, checkout_runtime) -> None:
+    rt = checkout_runtime
     try:
         url = checkout_origin + "/checkout.html"
         tab = rt.cua.createBrowserTab("headless", url)
@@ -2423,4 +2432,4 @@ def test_form_fingerprint_cache_hit_invalidation_and_value_isolation(checkout_or
         with pytest.raises(ValueError, match="target origins"):
             tab.applyAutofill(cold, {cold["fields"][0]["uid"]: "Ada"}).diff()
     finally:
-        rt.shutdown()
+        rt.execute({"reset": True})

@@ -115,6 +115,7 @@ def _wait_for_socket(sock_path: Path, timeout_s: float = 5.0) -> bool:
     return False
 
 
+@pytest.mark.live_macos
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS fmu-ax binary required")
 def test_non_canonical_fmu_ax_never_attaches_status_item_and_enforces_singleton_lock() -> None:
     ax_bin = ROOT / "bin" / "fmu-ax"
@@ -172,6 +173,7 @@ def test_non_canonical_fmu_ax_never_attaches_status_item_and_enforces_singleton_
                     first.wait(timeout=2)
 
 
+@pytest.mark.live_macos
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS fmu-ax binary required")
 def test_non_canonical_fmu_ax_exits_when_parent_pid_dies() -> None:
     ax_bin = ROOT / "bin" / "fmu-ax"

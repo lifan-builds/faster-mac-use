@@ -167,7 +167,7 @@ class TestHeadlessifyCore(unittest.TestCase):
         _MockApiHandler.post_hits = 0
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), _MockApiHandler)
         self.port = self.server.server_address[1]
-        self._srv_thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self._srv_thread = threading.Thread(target=self.server.serve_forever, args=(0.01,), daemon=True)
         self._srv_thread.start()
 
     def tearDown(self) -> None:
@@ -578,7 +578,7 @@ class TestMv3HeadlessifyExtension(unittest.TestCase):
         self.bridge = ExtensionWebSocketBridge(preferred_port=0, on_event=lambda m: self.events.append(m))
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), _MockApiHandler)
         self.port = self.server.server_address[1]
-        self._srv_thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self._srv_thread = threading.Thread(target=self.server.serve_forever, args=(0.01,), daemon=True)
         self._srv_thread.start()
 
     def tearDown(self) -> None:

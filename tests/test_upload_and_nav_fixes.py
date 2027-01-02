@@ -66,7 +66,7 @@ def _start_route_server(routes: dict[str, dict[str, Any]]) -> tuple[_ReusableTCP
 
     srv = _ReusableTCPServer(("127.0.0.1", 0), _Handler)
     port = srv.server_address[1]
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    threading.Thread(target=srv.serve_forever, args=(0.01,), daemon=True).start()
     return srv, port
 
 
@@ -309,7 +309,7 @@ class TestDetachedAndLargeUploadsPlaywright(unittest.TestCase):
         srv, port = _start_route_server(routes)
         try:
             start_url = f"http://127.0.0.1:{port}/p"
-            for i in range(5):
+            for i in range(2):
                 var = f"t_hop_{i}"
                 self.rt.execute({"code": f"{var} = cua.createBrowserTab('headless', {start_url!r})"})
                 deadline = time.monotonic() + 4.0

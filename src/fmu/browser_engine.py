@@ -2837,6 +2837,28 @@ class BrowserEngine:
             "groupTitle": rec.get("groupTitle") or "",
         }
 
+    def handoff_tab(self, tab_id: str, chrome_id: int, profile: str | None, window_id: int | None,
+                    reason: str, foreground: bool) -> bool:
+        def handoff() -> bool:
+            sess = self._tabs.get(tab_id)
+            if sess is None:
+                raise ValueError("Handoff target closed")
+            self._check_chrome_target(sess, chrome_id, profile, window_id)
+            page = sess._raw_page
+            result = page._rpc("handoffTab", {
+                "expectedTabId": chrome_id, "windowId": page.window_id, "reason": reason,
+                "keepTtlSec": int(get_tab_cleanup_policy()["keepTtlSec"]), "foreground": foreground,
+            }, timeout=8.0)
+            if (self._tabs.get(tab_id) is not sess or page.chrome_tab_id != chrome_id
+                    or result.get("tabId") != chrome_id or result.get("keepReason") != reason):
+                raise ValueError("Handoff target changed")
+            sess.keep, sess.keep_reason, sess.ephemeral = True, reason, False
+            sess.touch()
+            TabLedger().handoff(tab_key(page.profile_id or "", chrome_id), result)
+            return result["focused"]
+
+        return self._run_sync(handoff)
+
     def set_tab_keep(
         self,
         tab_id: str,

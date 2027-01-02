@@ -969,6 +969,33 @@ async function handleRpc(msg, nestedRecycle = false, requireCurrent = null) {
     if (method === "setCleanupPolicy") {
       return await handleSetCleanupPolicy(id, params);
     }
+    if (method === "handoffTab") {
+      const { tabId, expectedTabId, windowId, foreground } = params;
+      if (!Number.isInteger(tabId) || tabId !== expectedTabId) throw Error("Handoff target changed");
+      const tab = await chrome.tabs.get(tabId);
+      if (windowId != null && tab.windowId !== windowId) throw Error("Handoff window changed");
+      // Activation can arrive before tabs.update resolves. Install the timed
+      // keep first and cover already-active tabs that emit no activation.
+      const { result } = await handleSetTabKeep(id, { ...params, keep: true, ephemeral: false }, requireCurrent);
+      const claim = agentTabClaims.get(tabId);
+      if (!claim || removedTabIds.has(tabId)) throw Error("Handoff target closed");
+      recordUserTouch(tabId, "activated");
+      let focused = false;
+      if (foreground) {
+        // Report a denied focus separately from a lost tab. Keep the protection in either window state.
+        const active = await chrome.tabs.update(tabId, { active: true }).catch(() => null);
+        if (active?.windowId === tab.windowId) {
+          const win = await chrome.windows.update(tab.windowId, { focused: true }).catch(() => null);
+          focused = Boolean(win && (await chrome.windows.get(tab.windowId)).focused);
+        }
+      }
+      const current = await chrome.tabs.get(tabId);
+      if (current.windowId !== tab.windowId || agentTabClaims.get(tabId) !== claim) {
+        throw Error("Handoff target changed");
+      }
+      return { id, result: { ...result, focused: focused && current.active,
+        touchKind: claim.touchKind, userTouchedAt: claim.userTouchedAt } };
+    }
     if (method === "setTabKeep") {
       return await handleSetTabKeep(id, params, requireCurrent);
     }

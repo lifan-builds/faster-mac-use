@@ -1404,6 +1404,40 @@ process.exit(0);
         self.assertIsNone(res["c5"])
         self.assertEqual(res["c2owner"], "codex:1:1:p")
 
+    def test_exact_window_handoff_and_failed_focus_keep(self) -> None:
+        result = run_bg_json(_EXT_PREAMBLE, """
+const calls = [];
+state.tabs[1].windowId = 91;
+for (const tid of [2,3,4]) await claimTab(tid,"owner",true);
+chrome.tabs.update = async (id, opts) => {
+  calls.push(["active", id, opts.active]);
+  const tab = await chrome.tabs.get(id);
+  tab.active = true;
+  for (const fn of state.listeners.onActivated) fn({tabId:id,windowId:tab.windowId});
+  return tab;
+};
+chrome.windows.update = async (id, opts) => {
+  calls.push(["focus", id, opts.focused]);
+  if (id === 90) throw Error("denied");
+  return {id};
+};
+chrome.windows.get = async id => ({id,focused:id===91});
+const send = (tabId,windowId,foreground=true) => handleRpc({id:1,method:"handoffTab",params:{
+  tabId,expectedTabId:tabId,windowId,foreground,reason:"captcha_handoff:checkout",keepTtlSec:60}});
+const stale = await send(2,90), closed = await send(99,90);
+const ok = await send(2,91), quiet = await send(3,90,false), denied = await send(4,90);
+return {calls,stale,closed,ok,quiet,denied};
+""")
+        self.assertIn("error", result["stale"])
+        self.assertIn("error", result["closed"])
+        self.assertEqual(result["calls"], [["active", 2, True], ["focus", 91, True],
+                                           ["active", 4, True], ["focus", 90, True]])
+        for case in ("ok", "quiet", "denied"):
+            receipt = result[case]["result"]
+            self.assertEqual(receipt["focused"], case == "ok")
+            self.assertEqual(receipt["touchKind"], "captcha-handoff")
+            self.assertGreater(receipt["keepExpiresAt"], receipt["userTouchedAt"])
+
     def test_keep_ttl_sets_expiry_and_sweep_releases_expired_keep(self) -> None:
         res = self._run("""
 (async () => {

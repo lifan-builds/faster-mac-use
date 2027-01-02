@@ -20,7 +20,7 @@ MCP_TOOL_SCHEMA = {
         "For authorized access use purpose='login' through 2FA, submit the matched login and resume without prompting. Confirm other submissions and payments. "
         "Each agent session gets its own Chrome tab group; pass `sessionLabel` (task/project name) to title it. "
         "Call `cua.closeMyTabs({keep:[...]})` or `{closeMyTabs:true}` ONLY when the task is completely finished with no pending login, checkout, or follow-up (closes only tabs this session opened). "
-        "Use `tab.keep('reason')` / `{handoff:true}` to pin pending handoff tabs, `{ephemeral:true}` for short-lived lookups, `cua.listTabs({stale:true})` to inspect lifecycle state, and `cua.cleanupTabs()` / `cua.reopenClosedTab()` to sweep or undo."
+        "Use `tab.handoff('verification')` to foreground the pinned Chrome tab for human action (bring_to_front=False keeps it in background), `tab.keep('reason')` / `{handoff:true}` to pin pending handoff tabs, `{ephemeral:true}` for short-lived lookups, `cua.listTabs({stale:true})` to inspect lifecycle state, and `cua.cleanupTabs()` / `cua.reopenClosedTab()` to sweep or undo."
     ),
     "inputSchema": {
         "type": "object",

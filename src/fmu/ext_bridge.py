@@ -167,6 +167,7 @@ _TAB_TARGETED_METHODS = frozenset(
         "capturePreview",
         "captureClip",
         "setTabKeep",
+        "handoffTab",
         "setTabMuted",
         "startNetworkCapture",
         "stopNetworkCapture",

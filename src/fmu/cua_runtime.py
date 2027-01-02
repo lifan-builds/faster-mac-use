@@ -1820,6 +1820,29 @@ class TabHandle(_AnnotationActions):
     def upload(self, target: str, files: str | list[str]) -> TabHandle:
         return self._queue_form_steps([{"op": "upload", "uid": str(target), "files": files}])
 
+    def handoff(self, reason: str, bring_to_front: bool = True) -> TabHandle:
+        """Keep this exact Chrome tab for human verification, optionally in the background."""
+        if not self._uninitialized and self.tab_id not in self.runtime.browser._tabs:
+            raise ValueError("Handoff target closed")
+        self._check_bound_target()
+        self._flush_pending_for_read()
+        if self.chrome_tab_id is None:
+            raise ValueError("handoff requires a pinned Chrome extension tab")
+        # Only fixed categories may enter the persistent claim and cleanup reports.
+        category = reason.strip().lower().removeprefix("captcha_handoff:")
+        if category not in {"captcha", "turnstile", "recaptcha", "imperva", "checkout", "verification"}:
+            category = "verification"
+        keep_reason = "captcha_handoff:" + category
+        focused = self.runtime.browser.handoff_tab(
+            self.tab_id, self.chrome_tab_id, self.profile, self.window_id, keep_reason, bring_to_front,
+        )
+        self.keep_reason = keep_reason
+        self.keep_flag = True
+        self.ephemeral = False
+        if bring_to_front and not focused:
+            raise RuntimeError("Chrome handoff kept the pinned tab but could not verify focus")
+        return self
+
     def keep(self, reason: str = "handoff") -> TabHandle:
         self._ensure_initialized()
         reason = str(reason or "handoff")

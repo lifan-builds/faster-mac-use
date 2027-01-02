@@ -315,6 +315,15 @@ class TabLedger:
         if kind == "captcha-handoff" and expires:
             entry["keep_expires_at"] = expires / 1000.0
 
+    def handoff(self, key: str, receipt: dict[str, Any]) -> None:
+        # Never manufacture ownership for an attached human tab.
+        with self._edit() as data:
+            entry = data["tabs"].get(key)
+            if entry is not None:
+                expires = receipt["keepExpiresAt"]
+                self._touch(entry, receipt["touchKind"], receipt["userTouchedAt"], expires)
+                entry.update(keep_open=True, keep_reason=receipt["keepReason"], keep_expires_at=expires / 1000)
+
     def user_touch(self, key: str, kind: str, at: int, expires: int) -> None:
         with self._edit() as data:
             entry = data["tabs"].get(key)

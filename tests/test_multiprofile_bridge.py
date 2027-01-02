@@ -642,6 +642,41 @@ class TestMultiProfileBridge(unittest.TestCase):
             self.assertNotEqual(new.chromeTabId, tab.chromeTabId)
             self.assertEqual(new.url(), target)
 
+    def test_handoff_records_only_the_pinned_profile(self) -> None:
+        from fmu.tab_ledger import TabLedger, tab_key
+
+        first, second = self._make_two_profiles()
+        rt = FasterMacUseRuntime()
+        rt.browser._ext_bridge_inst = self.bridge
+        self.addCleanup(rt.shutdown)
+        tab = rt.cua.getTab(101, profile=first.profile_id)
+        ledger = TabLedger()
+        ledger.record(101, profile_id=first.profile_id)
+        dispatch = first._dispatch
+
+        def mv3(method, params):
+            if method != "handoffTab":
+                return dispatch(method, params)
+            return {**params, "focused": False, "touchKind": "captcha-handoff",
+                    "keepReason": params["reason"], "userTouchedAt": 1000, "keepExpiresAt": 61000}
+
+        first._dispatch = mv3
+        self.assertIs(tab.handoff("private text", False), tab)
+        with self.assertRaisesRegex(RuntimeError, "focus"):
+            tab.handoff("checkout")
+        row = ledger.entries()[tab_key(first.profile_id, 101)]
+        self.assertEqual((row["touch_kind"], row["keep_expires_at"], row["keep_open"]),
+                         ("captcha-handoff", 61, True))
+        requests = [p for m, p in first.calls if m == "handoffTab"]
+        self.assertEqual([(p["tabId"], p["foreground"]) for p in requests], [(101, False), (101, True)])
+        self.assertNotIn("private text", str(requests))
+        self.assertFalse(any(m == "handoffTab" for m, _ in second.calls))
+        rt.browser._tabs.pop(tab.tab_id)
+        tab.click("#pending")
+        with self.assertRaisesRegex(ValueError, "closed"):
+            tab.handoff("checkout")
+        self.assertTrue(tab.has_pending())
+
     def test_replaced_tab_rebinds_without_retargeting_old_handles(self) -> None:
         first, second = self._make_two_profiles()
         rt = FasterMacUseRuntime()
@@ -685,6 +720,8 @@ class TestMultiProfileBridge(unittest.TestCase):
                 old.evalValue("location.origin")
             with self.assertRaisesRegex(ValueError, "chromeTabId"):
                 old.keep()
+            with self.assertRaisesRegex(ValueError, "chromeTabId"):
+                old.handoff("checkout")
             with self.assertRaisesRegex(ValueError, "chromeTabId"):
                 old.close()
             with mock.patch.object(rt.browser, "close_agent_tabs") as close:

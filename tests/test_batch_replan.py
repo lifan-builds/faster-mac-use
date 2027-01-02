@@ -46,6 +46,7 @@ def hits(web):
     return web.evaluate_value("window.hits", session="replan", mode="headless")
 
 
+@pytest.mark.extended
 def test_browser_probes_propagate_programming_errors(web, monkeypatch):
     page_stub = Mock()
     page_stub.is_closed.side_effect = TypeError("navigation bug")
@@ -59,6 +60,7 @@ def test_browser_probes_propagate_programming_errors(web, monkeypatch):
         batch(web, [], ocr=True)
 
 
+@pytest.mark.extended
 def test_inline_verification_skips_snapshot_settle(web, monkeypatch):
     page(web, """<button onclick="this.innerText='Saved'">Save</button>""")
     events = []
@@ -79,6 +81,7 @@ def test_inline_verification_skips_snapshot_settle(web, monkeypatch):
     ("dialog open", True), ('div role="alertdialog"', True), ('div aria-modal="true"', True),
     ("dialog open", False),
 ])
+@pytest.mark.extended
 def test_unexpected_modal(web, tag, abort, monkeypatch):
     page(web, f"""<button id="outside" onclick="window.hits++">Outside</button>
         <button id="trigger" onclick="document.querySelector('#box').style.display='block'">Trigger</button>
@@ -95,6 +98,7 @@ def test_unexpected_modal(web, tag, abort, monkeypatch):
     assert hits(web) == int(not abort)
 
 
+@pytest.mark.extended
 def test_modal_step_target_and_existing_dialog(web):
     page(web, """<button id="outside" onclick="window.hits++">Outside</button>
         <dialog><button id="inside" onclick="window.hits++">Inside</button></dialog>""")
@@ -104,6 +108,7 @@ def test_modal_step_target_and_existing_dialog(web):
     assert "# replan_needed" not in out and hits(web) == 2, out
 
 
+@pytest.mark.extended
 def test_expect_mismatch_halts_before_suffix_and_close(web):
     page(web, """<button onclick="window.hits++">Outside</button>""")
     out = batch(web, [{"op": "wait", "ms": 1, "expect": {"text": "Absent", "timeoutMs": 10}},
@@ -112,6 +117,7 @@ def test_expect_mismatch_halts_before_suffix_and_close(web):
     assert "Outside" in out and hits(web) == 0
 
 
+@pytest.mark.extended
 def test_modal_across_wait_and_step_expect(web):
     page(web, """<button onclick="window.hits++">Outside</button><dialog>Surprise</dialog>""")
     out = batch(web, [{"op": "eval", "code": "document.querySelector('dialog').show()",
@@ -119,7 +125,7 @@ def test_modal_across_wait_and_step_expect(web):
     assert "reason=\"unexpected_modal\"" in out and hits(web) == 0, out
 
 
-@pytest.mark.live_macos
+@pytest.mark.swift_fixture
 @pytest.mark.parametrize("case", ["modal", "modalInside", "modalOff", "modalDialog", "modalAttached", "restart", "verifyOnce", "verifyPixels", "settleValueBearer"])
 def test_native_sheet_and_verification(native_fixture, case):
     subprocess.run([native_fixture, case], check=True, timeout=10)
@@ -264,6 +270,7 @@ return {slices, clicks, out};
     assert result["clicks"] == 1 and result["out"]["result"]["needs_replan"]["at_step"] == 3
 
 
+@pytest.mark.extended
 def test_mv3_form_batch_rechecks_document_after_history_update():
     result = run_bg_json(r"""
 const origin = "https://fixture.test";
@@ -301,6 +308,7 @@ return {same, changed, stale};
     assert "document changed" in result["stale"]["error"]
 
 
+@pytest.mark.extended
 def test_returned_dialog_controls(web):
     page(web, """<button id="outside" onclick="window.hits++">Outside</button><dialog><button>Dismiss</button></dialog>""")
     out = batch(web, [{"eval": "document.querySelector('dialog').show()"}, {"click": "#outside"}])
@@ -309,6 +317,7 @@ def test_returned_dialog_controls(web):
     assert hits(web) == 0
 
 
+@pytest.mark.extended
 def test_unexpected_route_change(web):
     from test_app_server import BenchWebServer
 
@@ -322,6 +331,7 @@ def test_unexpected_route_change(web):
         server.stop()
 
 
+@pytest.mark.extended
 def test_strict_csp_checks_between_deferred_evals(web):
     page(web, "<dialog><button>Dismiss</button></dialog>")
     web.evaluate_value("window.__fmuStore.strictCsp = true", session="replan", mode="headless")
@@ -374,6 +384,7 @@ def test_report_counts_replans_and_explicit_checks():
     assert "Replans 1 · Verified 1" in format_perf_report(summary)
 
 
+@pytest.mark.extended
 def test_normal_batch_reads_once_and_reports_actual_diff(web, monkeypatch):
     page(web, """<button onclick="this.innerText='Saved'">Save</button>""")
     events = []
@@ -383,6 +394,7 @@ def test_normal_batch_reads_once_and_reports_actual_diff(web, monkeypatch):
     assert len(events) == 1 and events[0]["expect_verified"] == 0
 
 
+@pytest.mark.extended
 def test_expect_only_waits_for_requested_condition(web):
     page(web, "<output>Pending</output>")
     out = batch(web, [{"eval": "setTimeout(() => document.querySelector('output').innerText='Done', 40)"}],
@@ -390,6 +402,7 @@ def test_expect_only_waits_for_requested_condition(web):
     assert out.startswith("# verified ok=true matched=text"), out
 
 
+@pytest.mark.extended
 def test_virtual_macro_snapshot_includes_next_frame(web):
     page(web, """<button onclick="requestAnimationFrame(() => this.textContent='Saved')">Save</button>""")
     result = web.evaluate_value("""async () => {
@@ -406,6 +419,7 @@ def test_virtual_macro_snapshot_includes_next_frame(web):
     assert "Saved" in str(result)
 
 
+@pytest.mark.extended
 def test_cross_origin_click_transfers_focus_before_keyboard_suffix(web):
     from test_app_server import BenchWebServer
 
@@ -424,6 +438,7 @@ def test_cross_origin_click_transfers_focus_before_keyboard_suffix(web):
         server.stop()
 
 
+@pytest.mark.extended
 def test_adapter_miss_reused_until_publish(web, monkeypatch, tmp_path):
     from test_app_server import BenchWebServer
     from fmu import headlessify
@@ -665,6 +680,7 @@ def test_option1_browser_engine_profile_match_and_no_stale_done_preview(monkeypa
         eng.shutdown()
 
 
+@pytest.mark.extended
 def test_option1_extension_screencast_finally_and_throttled_preview():
     preamble = r"""
 const cmds = [];

@@ -16,6 +16,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 from typing import Any
 
 import pytest
@@ -303,6 +304,7 @@ class TestHeadlessifyCore(unittest.TestCase):
             allow_sensitive=True,
         )
         site_spec = synth["127.0.0.1"]
+        site_spec["rate_limit_ms"] = 1
         aname, cand = next(iter(site_spec["actions"].items()))
         probed = probe_and_verify_action("127.0.0.1", cand, allow_write=False)
         self.assertTrue(probed["ok"])
@@ -490,7 +492,9 @@ class TestHeadlessifyCore(unittest.TestCase):
                 return {"ok": False, "status": 502, "url": u, "body": "Bad Gateway", "ms": 20.0}
             return {"ok": True, "status": 200, "url": u, "json": {"items": [{"id": 7, "title": "Recovered"}]}, "rawBytes": 42, "ms": 15.0}
 
-        res = run_site_action("flaky.example.org", "items", sites_dir=self.sites_dir, bg_fetch_fn=_flaky_bg)
+        with patch.object(headlessify.time, "sleep") as sleep:
+            res = run_site_action("flaky.example.org", "items", sites_dir=self.sites_dir, bg_fetch_fn=_flaky_bg)
+            sleep.assert_any_call(0.8)
         self.assertTrue(res["ok"])
         self.assertEqual(calls["n"], 2)
         self.assertEqual(res["data"], [{"id": 7, "title": "Recovered"}])
@@ -808,7 +812,8 @@ class TestHeadlessifyHardeningAndAttribution(unittest.TestCase):
             accepted = learner.on_json_endpoint_hint(u, page_url=f"https://{dom}/")
             self.assertFalse(accepted, f"Expected auto-learn to reject {u}")
 
-    def test_persistent_429_and_502_return_transient_error_not_drift(self) -> None:
+    @patch.object(headlessify.time, "sleep")
+    def test_persistent_429_and_502_return_transient_error_not_drift(self, sleep) -> None:
         adapter = {
             "schema_version": 1,
             "site": "rate-example-org",
@@ -841,6 +846,7 @@ class TestHeadlessifyHardeningAndAttribution(unittest.TestCase):
             bg_fetch_fn=fake_429,
         )
         self.assertEqual(calls["n"], 2)
+        sleep.assert_any_call(0.5)
         self.assertFalse(res_429["ok"])
         self.assertTrue(res_429["transient_error"])
         self.assertTrue(res_429["rate_limited"])
@@ -856,6 +862,7 @@ class TestHeadlessifyHardeningAndAttribution(unittest.TestCase):
             sites_dir=self.sites_dir,
             bg_fetch_fn=fake_502,
         )
+        sleep.assert_any_call(0.8)
         self.assertFalse(res_502["ok"])
         self.assertTrue(res_502["transient_error"])
         self.assertFalse(res_502["rate_limited"])

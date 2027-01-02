@@ -67,6 +67,7 @@ def test_retry_after_and_host_override(monkeypatch):
         p.response(url, 429, {"Retry-After": "3"})
 
 
+@pytest.mark.extended
 def test_headless_document_only_and_no_replay():
     hits = []
 
@@ -82,7 +83,7 @@ def test_headless_document_only_and_no_replay():
             self.wfile.write(b"Access denied Reference #123.abc" if self.path == "/blocked" else b"Forbidden")
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
-        threading.Thread(target=server.serve_forever, daemon=True).start()
+        threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
         origin = f"http://127.0.0.1:{server.server_port}"
         rt = FasterMacUseRuntime()
         try:

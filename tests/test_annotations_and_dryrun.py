@@ -61,6 +61,7 @@ def tab(runtime):
 HOST = 'document.querySelector("[data-fmu-overlay]")'
 
 
+@pytest.mark.extended
 def test_snapshot_and_settle_exclude_layer(tab):
     probe = """() => [window.__fmuStore.mutationSeq, window.__fmu.collectSnapshot().newCrc,
         [...window.__fmu.collectSnapshot().currentMap], document.body.innerHTML]"""
@@ -86,6 +87,7 @@ def test_snapshot_and_settle_exclude_layer(tab):
     assert tab.evalValue(probe)[0] > before[0]
 
 
+@pytest.mark.extended
 def test_follow_escape_expire_and_detach(tab):
     item = dict(kind="box", id="a", target={"selector": "#save"}, ttlMs=0)
     tab.annotate([item])
@@ -108,6 +110,7 @@ def test_follow_escape_expire_and_detach(tab):
     assert tab.evalValue(f"() => new Promise(r => setTimeout(()=>r(!{HOST}),100))")
 
 
+@pytest.mark.extended
 def test_dryrun_blocks_host_and_page_mutations(tab, runtime):
     before = tab.evalValue("[document.body.innerHTML,window.__fmuStore.mutationSeq,scrollY]")
     plan = [{"click": "@u1"}, {"op": "fill", "selector": "#name", "value": "secret"},
@@ -131,6 +134,7 @@ def test_dryrun_blocks_host_and_page_mutations(tab, runtime):
     assert tab.evalValue("window.hits") == 1
 
 
+@pytest.mark.extended
 def test_in_page_early_return_and_stale_reference(tab):
     out = tab.evalValue("""async () => {
         const result=await window.__fmu.executeBatch({dryRun:true,steps:[{click:'@u1'},{eval:'window.hits++'}]});
@@ -141,6 +145,7 @@ def test_in_page_early_return_and_stale_reference(tab):
     assert "resolved=0/1" in tab.dryRun([{"click": "@u1"}])
 
 
+@pytest.mark.extended
 def test_preview_rejects_covered_and_disabled_targets(tab):
     tab.evalValue("""() => {
         document.querySelector('#name').disabled = true;
@@ -152,12 +157,14 @@ def test_preview_rejects_covered_and_disabled_targets(tab):
     assert tab.evalValue(HOST + " === null")
 
 
+@pytest.mark.extended
 def test_dryrun_cannot_clear_user_annotations(tab):
     tab.annotate([{"id": "keep", "target": "@u1", "ttlMs": 0}])
     assert "resolved=0/1" in tab.dryRun([{"op": "clearAnnotations"}])
     assert "cleared=1" in tab.clearAnnotations(["keep"])
 
 
+@pytest.mark.extended
 def test_browser_ops_and_repl_no_flush(runtime, tab):
     session = tab.tab_id
     for step in [{"op": "annotate", "items": [{"kind":"box", "target":{"uid":"@u1"}}]},
@@ -199,6 +206,7 @@ def test_cli_clear(options, monkeypatch):
         assert req[options[0][2:]] == options[1]
 
 
+@pytest.mark.extended
 def test_mv3_uses_only_renderer_evaluation(runtime, tab):
     # Feed the actual bridge adapter's Runtime.evaluate calls into the fixture
     # Chromium renderer. No logged-in browser, extension refresh or input RPC.
@@ -232,12 +240,14 @@ def test_mv3_uses_only_renderer_evaluation(runtime, tab):
         engine._tabs.pop(session.tab_id)
 
 
+@pytest.mark.extended
 def test_mixed_visual_operations_reject_before_execution(tab, runtime):
     with pytest.raises(ValueError, match="separately"):
         runtime.execute({"session": tab.tab_id, "steps": [{"click": "#save"}, {"op": "clearAnnotations"}]})
     assert tab.evalValue("window.hits") == 0
 
 
+@pytest.mark.extended
 def test_canvas_preview_and_nested_guide(tab, runtime):
     tab.evalValue("""() => {
         const canvas = document.createElement('canvas');
@@ -254,6 +264,7 @@ def test_canvas_preview_and_nested_guide(tab, runtime):
     assert "Next step" in tab.evalValue(HOST + ".shadowRoot.textContent")
 
 
+@pytest.mark.extended
 def test_duplicate_label_suppression_and_caption_preservation(runtime):
     html = """<style>
         .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)}

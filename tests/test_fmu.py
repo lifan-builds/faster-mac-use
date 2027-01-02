@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -16,7 +17,7 @@ import unittest
 from typing import Any
 from unittest import mock
 
-from _test_env import LIVE_MACOS, live_macos
+from _test_env import LIVE_MACOS, extended, live_macos, swift_fixture
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -35,6 +36,7 @@ if LIVE_MACOS:
     from guard import BackgroundIntrusionGuard
 
 
+@extended
 class TestFasterMacUse(unittest.TestCase):
     server: BenchWebServer
     rt: FasterMacUseRuntime
@@ -165,6 +167,15 @@ class TestFasterMacUse(unittest.TestCase):
             "steps": [{"op": "click", "target": "#non-existent-btn", "optional": True}],
         })
         self.assertNotIn("! errors:", opt_out)
+
+    @live_macos
+    def test_cookbook_save_action(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            binary, receipt = Path(tmp) / "orders", Path(tmp) / "receipt"
+            subprocess.run(["swiftc", "-D", "SELF_TEST", ROOT / "examples/cookbook/Orders.swift",
+                            "-o", binary], timeout=90, check=True)
+            subprocess.run([binary, receipt], timeout=15, check=True)
+            self.assertEqual(receipt.read_text(), "T42")
 
     @live_macos
     def test_06_mac_native_calculator_and_aliases(self) -> None:
@@ -475,7 +486,7 @@ class TestFasterMacUse(unittest.TestCase):
         def call_cli(payload: dict[str, object]) -> str:
             return subprocess.check_output([fmu_bin, json.dumps(payload)], text=True, timeout=20)
 
-        with ThreadPoolExecutor(max_workers=2) as ex:
+        with ThreadPoolExecutor(max_workers=3) as ex:
             f1 = ex.submit(
                 call_cli,
                 {
@@ -490,6 +501,13 @@ class TestFasterMacUse(unittest.TestCase):
                     "code": f'let tab = await cua.createBrowserTab("chrome", "{orders_url}"); await tab.click("Inspect #ORD-409");',
                 },
             )
+            if LIVE_MACOS:
+                calc = ex.submit(call_cli, {
+                    "agent": "cli-3", "surface": "app", "app": "Calculator",
+                    "steps": [{"op": "key", "name": "escape"},
+                              *({"op": "click", "name": key} for key in ("6", "Multiply", "7", "Equals"))],
+                })
+                self.assertIn("42", calc.result())
             self.assertIn("ENT-1000-OK", f1.result())
             self.assertIn("Approve #ORD-409", f2.result())
         subprocess.run([fmu_bin, "--shutdown"], capture_output=True, text=True, timeout=10)
@@ -2975,21 +2993,33 @@ return { count, detached, attached: Array.from(attachedDebuggers), hosts: stored
         self.assertEqual(timeouts, [1.8, 0.35])
 
     def test_resolve_caller_walks_to_harness_and_names_project_from_workspace_cwd(self) -> None:
-        from fmu.sessions import CallerIdentity, ProcInfo, resolve_caller
-
-        tree = {41: ProcInfo(41, 1, "codex", 100), 42: ProcInfo(42, 41, "sh", 101),
-                43: ProcInfo(43, 42, "python", 102)}
-        with tempfile.TemporaryDirectory() as tmp:
-            repo = Path(tmp).resolve() / "alexa-photos"
+        with tempfile.TemporaryDirectory(prefix="fmu-harness-") as tmp:
+            tmp_path = Path(tmp).resolve()
+            fake_codex = tmp_path / "codex"
+            wrapper_src = tmp_path / "codex.c"
+            wrapper_src.write_text(
+                "#include <unistd.h>\n#include <sys/wait.h>\n"
+                "int main(int argc, char **argv) { pid_t p = fork(); if (p == 0) { execv(\"/bin/sh\", argv); _exit(127); }"
+                " int st = 0; waitpid(p, &st, 0); return WEXITSTATUS(st); }\n",
+                encoding="utf-8",
+            )
+            subprocess.check_call(["cc", "-o", str(fake_codex), str(wrapper_src)])
+            repo = tmp_path / "alexa-photos"
             (repo / ".git").mkdir(parents=True)
             (repo / "sub").mkdir()
-            cwd = {41: tmp, 42: tmp, 43: str(repo / "sub")}
-            with (
-                mock.patch("fmu.sessions.proc_info", side_effect=tree.get),
-                mock.patch("fmu.sessions.proc_cwd", side_effect=cwd.get),
-            ):
-                self.assertEqual(resolve_caller(43), CallerIdentity("Codex", 41, 100, repo.name, str(repo)))
-                self.assertEqual(resolve_caller(42), CallerIdentity("Codex", 41, 100, None))
+            probe = (
+                f"import sys; sys.path.insert(0, {str(ROOT / 'src')!r}); import os; "
+                "from fmu.sessions import resolve_caller; c = resolve_caller(os.getpid()); "
+                "print(c.harness, c.project)"
+            )
+            from_shell = subprocess.check_output(
+                [str(fake_codex), "-c", f'cd {repo / "sub"} && {sys.executable} -c "{probe}"'], cwd=tmp_path, text=True
+            )
+            self.assertEqual(from_shell.split(), ["Codex", "alexa-photos"])
+            from_server = subprocess.check_output(
+                [str(fake_codex), "-c", f'{sys.executable} -c "{probe}"'], cwd=tmp_path, text=True
+            )
+            self.assertEqual(from_server.split(), ["Codex", "None"])
 
     def test_repl_raw_arrow_eval_callbacks_and_quoted_arrow_eval(self) -> None:
         from fmu.cua_runtime import FasterMacUseRuntime
@@ -5354,6 +5384,7 @@ class TestTraceReplay(unittest.TestCase):
         self.assertNotIn("27.3", swift_src)
 
 
+@extended
 class TestTraceBoundsLive(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -5529,7 +5560,7 @@ class TestReplTabErgonomics(unittest.TestCase):
         self.assertEqual(rt.execute({"code": 'app = cua.getApp("Pane")\ntext = app.ocr()\ntext'}), fallback)
 
     @unittest.skipUnless(sys.platform == "darwin", "macOS Swift fixture")
-    @live_macos
+    @swift_fixture
     def test_native_scroll_progress_and_ocr_provenance(self) -> None:
         src = (ROOT / "src/fmu/native/fmu_ax.swift").read_text()
         def section(start: str, end: str) -> str:
@@ -5842,6 +5873,7 @@ precondition(empty[0].contains("Vision returned no text") && !empty[0].contains(
         esc = res["escalations"][0]
         self.assertTrue(esc.get("cached"))
 
+    @extended
     def test_close_my_tabs_user_tab_guard_agent_tag_and_group_consolidation(self) -> None:
         """tab.close() keeps user tabs, closeMyTabs({keep}) and post-retire agentTag stay scoped, and parallel groups consolidate."""
         from fmu.sessions import CallerIdentity, proc_info
@@ -6130,6 +6162,7 @@ globalThis.chrome = {
         finally:
             rt._pool.shutdown(wait=False)
 
+    @extended
     def test_tab_handle_live_url_after_client_side_redirects_mv3_and_headless(self) -> None:
         """Regression #126: TabHandle.url / TabHandle.url() reflects live tab URL after JS/interstitial redirects and queued goto."""
         import time
@@ -6329,6 +6362,7 @@ globalThis.chrome = {{
             redir_srv.shutdown()
             redir_srv.server_close()
 
+    @extended
     def test_playwright_pseudo_selectors_and_step_target_aliases(self) -> None:
         """resolveEl() supports Playwright :visible/:has-text()/text= selectors, and step targetRef accepts css/id/label/locator."""
         import http.server
@@ -6396,18 +6430,19 @@ globalThis.chrome = {{
             srv.server_close()
 
     def test_setup_skill_only_excludes_all_agent_targets(self) -> None:
+        from fmu.setup_cmd import run_setup
+
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
-            for dirname in (".gemini", ".claude", ".codex", ".cursor"):
-                (home / dirname).mkdir()
-            cmd = [sys.executable, str(ROOT / "bin" / "fmu"), "setup", "--home", tmp, "--skill-only"]
-            for flag in ("--all", "--antigravity", "--claude", "--codex", "--cursor"):
-                with self.subTest(flag=flag):
-                    res = subprocess.run([*cmd, flag], capture_output=True, text=True)
-                    self.assertEqual(res.returncode, 2)
-                    self.assertIn("--skill-only cannot be combined", res.stderr)
-                    self.assertFalse(any(path.is_file() for path in home.rglob("*")))
-            subprocess.run(cmd, check=True, capture_output=True)
+            args = ["--home", tmp, "--skill-only"]
+            for flag in ("--all", "--antigravity", "--claude", "--codex", "--cursor", "--dsh"):
+                with self.subTest(flag=flag), contextlib.redirect_stderr(io.StringIO()) as err:
+                    with self.assertRaises(SystemExit) as exc:
+                        run_setup([*args, flag])
+                    self.assertEqual(exc.exception.code, 2)
+                    self.assertIn("--skill-only cannot be combined", err.getvalue())
+                    self.assertFalse(any(home.iterdir()))
+            self.assertEqual(run_setup(args), 0)
             self.assertEqual([path for path in home.rglob("*") if path.is_file()],
                              [home / ".agents" / "skills" / "browser-routing" / "SKILL.md"])
 
@@ -6435,7 +6470,11 @@ globalThis.chrome = {{
         with tempfile.TemporaryDirectory() as tmp:
             fake_home = Path(tmp)
             # Dry-run should not write any files
-            rc = run_setup(["--antigravity", "--dry-run", "--home", str(fake_home)])
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                rc = run_setup(["--antigravity", "--dry-run", "--home", str(fake_home)])
+            self.assertIn("Would install Antigravity plugin", out.getvalue())
+            self.assertIn(str(fake_home.resolve()), out.getvalue())
+            self.assertNotIn("plugin ready (~/", out.getvalue())
             self.assertEqual(rc, 0)
             self.assertFalse((fake_home / ".gemini").exists())
 
@@ -6457,9 +6496,7 @@ globalThis.chrome = {{
     def test_cli_ux_audit_extension_bundling_and_flags(self) -> None:
         import tomllib
 
-        fmu_bin = str(ROOT / "bin" / "fmu")
-
-        # 1. pyproject.toml bundles extension/ in Python package data & README documents Load unpacked
+        from fmu import cli
         pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
         st = pyproject["tool"]["setuptools"]
         self.assertIn("fmu.extension", st["packages"])
@@ -6474,48 +6511,25 @@ globalThis.chrome = {{
         for mod_name in ("state.js", "downloads.js", "cdp_input.js", "tab_claims.js"):
             self.assertTrue((EXT_LIB_DIR / mod_name).is_file())
 
-        # 2. Top-level --help synopsis includes --cursor
-        help_proc = subprocess.run([fmu_bin, "--help"], capture_output=True, text=True, check=False)
-        self.assertEqual(help_proc.returncode, 0)
-        self.assertIn("--cursor", help_proc.stdout)
-
-        # 3. --live-view invalid/missing values report clear error (not JSON parse error) with exit 2
-        for bad_args, expected_token in [
-            (["--live-view", "maybe"], "maybe"),
-            (["--live-view"], "requires a value"),
-        ]:
-            proc = subprocess.run([fmu_bin, *bad_args], capture_output=True, text=True, check=False)
-            self.assertEqual(proc.returncode, 2, f"args={bad_args} stdout={proc.stdout} stderr={proc.stderr}")
-            self.assertNotIn("Invalid JSON", proc.stderr)
-            self.assertIn(expected_token, proc.stderr)
-            self.assertIn("on", proc.stderr)
-            self.assertIn("off", proc.stderr)
-
-        # 4. fmu replay --help / -h shows replay synopsis and exits 0
-        for flag in ("--help", "-h"):
-            rep_help = subprocess.run([fmu_bin, "replay", flag], capture_output=True, text=True, check=False)
-            self.assertEqual(rep_help.returncode, 0, rep_help.stderr)
-            self.assertIn("Usage: fmu replay <trace.jsonl>", rep_help.stdout)
-            self.assertEqual(rep_help.stderr, "")
-
-        # 5. fmu setup --dry-run uses --home path and does not claim plugin is ready
-        with tempfile.TemporaryDirectory() as tmp:
-            dry_proc = subprocess.run(
-                [fmu_bin, "setup", "--antigravity", "--home", tmp, "--dry-run"],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(dry_proc.returncode, 0, dry_proc.stderr)
-            self.assertIn("Would install Antigravity plugin", dry_proc.stdout)
-            self.assertIn(str(Path(tmp).resolve()), dry_proc.stdout)
-            self.assertNotIn("plugin ready (~/", dry_proc.stdout)
+        for args, token in [(["--live-view", "maybe"], "maybe"), (["--live-view"], "requires a value")]:
+            with (
+                mock.patch.object(sys, "argv", ["fmu", *args]),
+                contextlib.redirect_stderr(io.StringIO()) as err,
+                self.assertRaises(SystemExit) as exc,
+            ):
+                cli.main()
+            self.assertEqual(exc.exception.code, 2)
+            self.assertNotIn("Invalid JSON", err.getvalue())
+            for expected in (token, "on", "off"):
+                self.assertIn(expected, err.getvalue())
 
     def test_cli_help_precedes_mutations_and_updates(self) -> None:
-        import io
         from fmu import cli
 
         cases = [
+            (["--help"], "--cursor", "fmu.cli.execute_traced"),
+            (["replay", "--help"], "Usage: fmu replay <trace.jsonl>", "fmu.cli.execute_traced"),
+            (["replay", "-h"], "Usage: fmu replay <trace.jsonl>", "fmu.cli.execute_traced"),
             (["--help", "--stop"], "fmu --stop", "fmu.mac_engine.engage_user_stop"),
             (["--stop", "-h"], "fmu --stop", "fmu.mac_engine.engage_user_stop"),
             (["--shutdown", "--help"], "fmu --shutdown", "fmu.cli.execute_traced"),
@@ -6593,6 +6607,7 @@ globalThis.chrome = {{
                 finally:
                     rt.shutdown()
 
+    @extended
     def test_mv3_iframe_probe_only_text_nav_fence_screencast_serialization_and_tab_cleanup(self) -> None:
         harness = r"""
 const events = {
@@ -6879,6 +6894,7 @@ runScenario().then(res => {
         self.assertTrue(purge["hasNet902"])
         self.assertIsNone(purge["activeScreencastTabId"])
 
+    @extended
     def test_layout_audit_closed_details_and_configured_viewport_width(self) -> None:
         rt = FasterMacUseRuntime()
         rt._is_mcp_stdio = False
@@ -6954,6 +6970,7 @@ runScenario().then(res => {
         finally:
             rt.shutdown()
 
+    @extended
     def test_mv3_silent_agent_downloads_suppress_save_dialog_and_bubble(self) -> None:
         manifest = json.loads((ROOT / "extension" / "manifest.json").read_text(encoding="utf-8"))
         self.assertIn("downloads", manifest.get("permissions", []))
@@ -7274,6 +7291,7 @@ run().catch(e => { console.error(e); process.exit(1); });
         self.assertEqual(res["removedViaTabsApi"], [803])
         self.assertEqual(res["remainingTabIds"], [804])
 
+    @extended
     def test_mv3_hardened_downloads_cold_wake_cdn_popup_and_iframe_blob(self) -> None:
         rt = FasterMacUseRuntime()
         bridge = rt.browser.ensure_bridge()
@@ -7447,6 +7465,7 @@ run().catch(e => { console.error(e); process.exit(1); });
                 os.environ["FMU_DOWNLOAD_DIR"] = prev_dl_dir
             rt.shutdown()
 
+    @extended
     def test_mv3_cdp_fetch_post_attachment_and_chunked_streaming_downloads(self) -> None:
         rt = FasterMacUseRuntime()
         bridge = rt.browser.ensure_bridge()
@@ -7633,6 +7652,7 @@ run().catch(e => { console.error(e); process.exit(1); });
                 os.environ["FMU_DOWNLOAD_DIR"] = prev_dl_dir
             rt.shutdown()
 
+    @extended
     def test_mv3_no_sticky_save_as_for_large_fetch_streams_sandbox_blobs_and_prompt_fallback(self) -> None:
         rt = FasterMacUseRuntime()
         bridge = rt.browser.ensure_bridge()
@@ -7910,6 +7930,7 @@ run().catch(e => { console.error(e); process.exit(1); });
                 os.environ["FMU_PROMPT_FOR_DOWNLOAD"] = prev_prompt
             rt.shutdown()
 
+    @extended
     def test_perf_and_reliability_wave_lazy_fusion_csp_arrow_nav_fold_lit_fill_and_dsh_setup(self) -> None:
         import re as _re
         from fmu import __version__

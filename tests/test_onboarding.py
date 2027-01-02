@@ -15,6 +15,7 @@ import pytest
 from fmu import __version__, cli, onboarding, setup_cmd, update
 
 
+@pytest.mark.extended
 @pytest.mark.parametrize("name", ["fmu", "faster-mac-use"])
 def test_installed_commands(name):
     executable = Path(sys.executable).with_name(name)
@@ -22,9 +23,12 @@ def test_installed_commands(name):
     assert "fmu doctor" in result and "fmu open" in result
     request = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n'
     response = subprocess.check_output([executable, "mcp"], input=request, text=True)
-    assert json.loads(response)["result"]["serverInfo"]["version"] == __version__
+    assert "star it" not in response
+    info = json.loads(response)["result"]["serverInfo"]
+    assert info["version"] == __version__ and info["name"] == "faster-mac-use"
 
 
+@pytest.mark.extended
 def test_shell_flow(tmp_path, request):
     # macOS limits Unix socket paths to 103 bytes, shorter than many pytest temp roots.
     scratch = tempfile.TemporaryDirectory(dir="/tmp")
@@ -241,6 +245,7 @@ def test_extension_waits_for_bridge(tmp_path, monkeypatch, capsys):
     }
     with (
         patch.object(onboarding, "_bridge", side_effect=[{"connected": False}, status]),
+        patch.object(onboarding.time, "sleep"),
         patch.object(subprocess, "run") as launch,
     ):
         assert onboarding.run_onboarding("extension", ["install"], Path("fmu")) == 0
@@ -325,6 +330,7 @@ def _run_doctor_isolated(
         patch.object(onboarding, "_bridge", return_value=status),
         patch("fmu.mac_engine.get_menubar_status", return_value=menubar_status) as menubar,
         patch("fmu.mac_engine.request_accessibility_permission", **req_kwargs) as req_ax,
+        patch("fmu.browser_engine.headless_executable", return_value=None),
         patch("playwright.sync_api.sync_playwright") as pw,
         patch.object(subprocess, "run") as launch,
     ):
@@ -575,19 +581,6 @@ def test_star_hint_tty_once_and_strict_suppression(capsys, tmp_path, monkeypatch
         assert (tmp_path / ".fmu" / ".star_hint_shown").is_file()
         assert not onboarding.maybe_print_star_hint(home=tmp_path)
         assert capsys.readouterr() == ("", "")
-
-    # 4. Never emitted in MCP stdio JSON-RPC responses
-    binary = Path(__file__).resolve().parents[1] / "bin" / "fmu"
-    req = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n'
-    res = subprocess.check_output(
-        [sys.executable, str(binary), "mcp"],
-        input=req,
-        text=True,
-        env={**os.environ, "HOME": str(tmp_path / "mcp-home")},
-    )
-    assert "star it" not in res
-    assert json.loads(res)["result"]["serverInfo"]["name"] == "faster-mac-use"
-
 
 def _bench_cli(monkeypatch, tmp_path, report, argv):
     from fmu import site_bench

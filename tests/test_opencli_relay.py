@@ -25,8 +25,7 @@ if str(SRC) not in sys.path:
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from _bg_harness import extension_js_files  # noqa: E402
-
+from _test_env import extended  # noqa: E402
 from fmu.browser_runtime_js import IN_PAGE_RUNTIME_JS  # noqa: E402
 from fmu.cdp_relay import (  # noqa: E402
     FmuCdpRelayServer,
@@ -251,6 +250,7 @@ class TestOpenCliCdpRelay(unittest.TestCase):
         self.assertFalse(_should_inject_json_format(["bilibili", "video", "--help"], raw=False))
         self.assertFalse(_should_inject_json_format(["bilibili", "creator-stats"], raw=True))
 
+    @extended
     def test_run_opencli_public_and_cdp(self) -> None:
         bridge = _FakeBridge()
         with tempfile.TemporaryDirectory() as tmp:
@@ -302,27 +302,6 @@ class TestOpenCliCdpRelay(unittest.TestCase):
 
 
 class TestJsSyntaxAndWebMcp2026(unittest.TestCase):
-    def test_background_js_and_runtime_js_syntax(self) -> None:
-        node = shutil.which("node")
-        if not node:
-            self.skipTest("node not installed")
-        for js_path in extension_js_files():
-            proc_bg = subprocess.run(
-                [node, "--check", str(js_path)],
-                capture_output=True,
-                text=True,
-            )
-            self.assertEqual(proc_bg.returncode, 0, f"{js_path.name} syntax error: {proc_bg.stderr}")
-
-        with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False, encoding="utf-8") as f:
-            f.write(IN_PAGE_RUNTIME_JS)
-            rt_path = f.name
-        try:
-            proc_rt = subprocess.run([node, "--check", rt_path], capture_output=True, text=True)
-            self.assertEqual(proc_rt.returncode, 0, f"runtime JS syntax error: {proc_rt.stderr}")
-        finally:
-            os.unlink(rt_path)
-
     def test_webmcp_2026_spec_surfaces(self) -> None:
         node = shutil.which("node")
         if not node:

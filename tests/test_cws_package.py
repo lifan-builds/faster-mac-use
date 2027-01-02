@@ -5,6 +5,7 @@
 import json
 import os
 from pathlib import Path
+from runpy import run_path
 import shutil
 import subprocess
 import sys
@@ -61,19 +62,24 @@ def test_store_archive_is_complete_and_reproducible(extension):
 
 
 @pytest.mark.parametrize("field,value", [
-    ("manifest_version", 2), ("name", " "), ("name", "x" * 46),
+    ("name", " "), ("name", "x" * 46),
     ("description", "x" * 133), ("short_name", "x" * 13),
     ("background", {"scripts": ["background.js"]}),
     ("version", "0.0"), ("version", "1.02"), ("version", "1.2.3.4.5"),
     ("version", "65536"), ("version", "1.beta"), ("version", 1),
 ])
-def test_invalid_manifest_fails_before_packaging(extension, field, value):
+def test_invalid_manifest(field, value):
+    manifest = json.loads((ROOT / "extension/manifest.json").read_bytes())
+    validate = run_path(str(ROOT / "scripts/package_cws.py"))["validate_manifest"]
+    with pytest.raises(ValueError, match=field):
+        validate({**manifest, field: value})
+
+
+def test_invalid_manifest_fails_before_packaging(extension):
     path = extension / "manifest.json"
-    manifest = json.loads(path.read_bytes())
-    manifest[field] = value
-    path.write_text(json.dumps(manifest))
+    path.write_text(json.dumps({**json.loads(path.read_bytes()), "manifest_version": 2}))
     result = package(extension, check=False)
-    assert result.returncode != 0 and field in result.stderr
+    assert result.returncode != 0 and "manifest_version" in result.stderr
     assert not (extension.parent / "dist").exists()
 
 

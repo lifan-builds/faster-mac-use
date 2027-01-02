@@ -27,6 +27,7 @@ for p in (SRC, TESTS_DIR):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
 
+from _test_env import extended
 from _bg_harness import spawn_bg_node, stop_bg_node  # noqa: E402
 from fmu.browser_engine import BrowserEngine  # noqa: E402
 from fmu.browser_runtime_js import IN_PAGE_RUNTIME_JS, _FMU_RUNTIME_VERSION  # noqa: E402
@@ -112,7 +113,8 @@ class _MockMv3ProfileClient:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self.closed = threading.Event()
-        self.delay_methods: dict[str, float] = {}
+        self.pause_on: str | None = None
+        self.paused = threading.Event()
 
     def connect(self) -> None:
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -170,9 +172,10 @@ class _MockMv3ProfileClient:
                 method = str(msg.get("method") or "")
                 params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
                 self.calls.append((method, params))
-                delay = self.delay_methods.get(method, 0.0)
-                if delay > 0:
-                    time.sleep(delay)
+                if method == self.pause_on:
+                    self.paused.set()
+                    self._stop.wait()
+                    return
                 try:
                     res = self._dispatch(method, params)
                     resp = {"id": req_id, "result": res}
@@ -318,6 +321,7 @@ class TestBridgePortConflict(unittest.TestCase):
             self.addCleanup(bridge.shutdown)
             self.assertEqual(bridge.port, port)
 
+    @extended
     def test_shared_bridge_reclaims_port_only_after_last_client_disconnects(self) -> None:
         with socket.socket() as reserved:
             reserved.bind(("127.0.0.1", 0))
@@ -345,6 +349,7 @@ class TestBridgePortConflict(unittest.TestCase):
         with socket.create_connection(("127.0.0.1", port), timeout=1):
             pass
 
+    @extended
     def test_unidentified_listener_is_not_reported_as_daemon(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
@@ -360,6 +365,7 @@ class TestBridgePortConflict(unittest.TestCase):
                 self.assertIn(f"port {port} held by an unidentified listener", str(error.exception))
                 self.assertNotIn("daemon", str(error.exception))
 
+    @extended
     def test_route_to_runtime_only_when_it_owns_the_conflicting_port(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, socket.socket() as other:
             other.bind(("127.0.0.1", 0))
@@ -1191,7 +1197,7 @@ class TestMultiProfileBridge(unittest.TestCase):
         self.bridge.call_rpc("listTabs", {}, timeout=3.0)
 
         # Start an in-flight slow RPC on Default, then disconnect Default while Profile 5 stays live
-        default_prof.delay_methods["evaluate"] = 1.5
+        default_prof.pause_on = "evaluate"
         err_box: list[Exception] = []
 
         def _call_default() -> None:
@@ -1202,7 +1208,7 @@ class TestMultiProfileBridge(unittest.TestCase):
 
         t = threading.Thread(target=_call_default, daemon=True)
         t.start()
-        time.sleep(0.08)
+        self.assertTrue(default_prof.paused.wait(timeout=2))
         default_prof.close()
         t.join(timeout=2.0)
 
@@ -1227,10 +1233,7 @@ class TestMultiProfileBridge(unittest.TestCase):
         )
         self.clients.append(profile5_reconn)
         profile5_reconn.connect()
-        deadline = time.monotonic() + 2.0
-        while time.monotonic() < deadline and not profile5.closed.is_set():
-            time.sleep(0.02)
-        self.assertTrue(profile5.closed.is_set())
+        self.assertTrue(profile5.closed.wait(timeout=2))
         self.assertEqual(self.bridge.connected_client_count(), 1)
         res_reconn = self.bridge.call_rpc("evaluate", {"tabId": 201, "expression": "document.title"}, timeout=3.0)
         self.assertEqual(res_reconn["profile"], "Profile 5 Reconn")
@@ -1238,6 +1241,7 @@ class TestMultiProfileBridge(unittest.TestCase):
 
     # Keep browser RPCs from launching a native menu bar worker during the daemon lock tests.
     @mock.patch.dict(os.environ, {"FMU_MENUBAR": "0"})
+    @extended
     def test_two_real_background_js_nodes_end_to_end(self) -> None:
         def _preamble(profile_name: str, win_id: int, tab_id: int, url: str, title: str, extra_ext: str) -> str:
             return f"""
@@ -1383,6 +1387,7 @@ globalThis.chrome = {{
             rt.browser._ext_bridge_inst = None
             rt.shutdown()
 
+    @extended
     def test_default_profile_ignores_reconnect_order_and_pins_bgfetch_and_create_tab(self) -> None:
         """Even when the secondary profile connects first and holds an open x.com tab, default routing pins to primary/configured profile."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -1488,6 +1493,7 @@ globalThis.chrome = {{
                 else:
                     os.environ["FMU_DEFAULT_PROFILE_ID"] = prev_default
 
+    @extended
     def test_single_client_partial_reconnect_waits_for_window_owner_and_default_profile(self) -> None:
         """During partial reconnect (len(clients)==1), explicit windowId and configured defaultProfileId wait for the owning profile instead of misrouting."""
         with tempfile.TemporaryDirectory() as tmp:

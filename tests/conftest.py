@@ -3,10 +3,22 @@
 from _test_env import LIVE_MACOS
 
 
+def pytest_addoption(parser):
+    parser.addoption("--swift-fixtures", action="store_true", help="Include synthetic macOS Swift probes")
+    parser.addoption("--extended", action="store_true", help="Include headless and process integration tests")
+
+
 def pytest_collection_modifyitems(config, items):
-    if LIVE_MACOS:
-        return
-    live = [item for item in items if item.get_closest_marker("live_macos")]
-    if live:
-        items[:] = [item for item in items if not item.get_closest_marker("live_macos")]
-        config.hook.pytest_deselected(items=live)
+    extended = config.getoption("--extended")
+    swift = LIVE_MACOS or config.getoption("--swift-fixtures")
+    selected, excluded = [], []
+    for item in items:
+        if item.get_closest_marker("live_macos"):
+            enabled = LIVE_MACOS
+        elif item.get_closest_marker("swift_fixture"):
+            enabled = swift
+        else:
+            enabled = extended or not item.get_closest_marker("extended")
+        (selected if enabled else excluded).append(item)
+    items[:] = selected
+    config.hook.pytest_deselected(items=excluded)

@@ -268,6 +268,7 @@ def test_ensure_daemon_launchctl_only_for_live_sock_and_strips_parent_env() -> N
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Unix domain socket daemon")
+@pytest.mark.extended
 def test_runtime_daemon_exits_when_parent_pid_dies() -> None:
     with tempfile.TemporaryDirectory(prefix="fmu-rt-parent-", dir="/tmp") as tmp_dir:
         sock_path = Path(tmp_dir) / "rt.sock"

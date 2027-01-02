@@ -16,14 +16,12 @@ from typing import Any
 import unittest
 from unittest import mock
 
-os.environ.setdefault("FMU_RUNTIME_SOCK", "/tmp/fmu-test-tab-lifecycle.sock")
-os.environ.setdefault("FMU_TAB_LEDGER", str(Path(tempfile.mkdtemp(prefix="fmu-test-ledger-")) / "agent-tabs.json"))
-
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from _test_env import extended
 from _bg_harness import run_bg_node, spawn_bg_node, stop_bg_node  # noqa: E402
 
 from fmu.browser_session import BrowserTabSession  # noqa: E402
@@ -209,6 +207,7 @@ class TabLifecycleTests(unittest.TestCase):
         finally:
             rt.shutdown()
 
+    @extended
     def test_mv3_safety_classifier_park_recycle_reap_sync_and_reopen(self) -> None:
         """Full MV3 background.js harness validating all Bucket A/B/C rules, userTouched, DOM dirty check, recycle, sync & reopen."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -1334,6 +1333,7 @@ run().catch(e => { console.error(e); process.exit(1); });
         finally:
             rt.shutdown()
 
+    @extended
     def test_evict_dead_browser_reaps_surviving_headless_tree_and_launch_failure(self) -> None:
         from fmu.browser_engine import _live_matching_pids, _snapshot_pid_tree
 
@@ -1435,6 +1435,7 @@ run().catch(e => { console.error(e); process.exit(1); });
                     p.wait(timeout=2.0)
             rt.shutdown()
 
+    @extended
     def test_shutdown_force_kills_tracked_tree_when_worker_wedged(self) -> None:
         import threading
         from fmu.browser_engine import BrowserEngine, _live_matching_pids, _snapshot_pid_tree
@@ -1503,6 +1504,7 @@ run().catch(e => { console.error(e); process.exit(1); });
                 proc.kill()
                 proc.wait(timeout=2.0)
 
+    @extended
     def test_daemon_shutdown_and_sigterm_reap_real_headless_playwright_tree(self) -> None:
         import signal as _sig
         import socket as _sock

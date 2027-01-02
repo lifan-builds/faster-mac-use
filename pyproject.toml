@@ -71,5 +71,7 @@ fmu = [
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 markers = [
-  "live_macos: native Swift, AX and desktop integration (FMU_RUN_LIVE_MACOS_FIXTURES=1 python3 -m pytest -m live_macos)",
+  "extended: longer headless and process integration tests (pytest --extended)",
+  "swift_fixture: synthetic macOS probes (pytest --swift-fixtures -m swift_fixture)",
+  "live_macos: AX and desktop integration (FMU_RUN_LIVE_MACOS_FIXTURES=1 python3 -m pytest -m live_macos)",
 ]

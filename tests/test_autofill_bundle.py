@@ -515,6 +515,7 @@ def checkout_origin(tmp_path: Path) -> Iterator[str]:
             thread.join()
 
 
+@pytest.mark.extended
 def test_reuse_root_url_only_fills_the_requested_origin(checkout_origin: str, checkout_runtime, tmp_path: Path) -> None:
     rt = checkout_runtime
     (tmp_path / "index.html").write_bytes((tmp_path / "checkout.html").read_bytes())
@@ -534,6 +535,7 @@ def test_reuse_root_url_only_fills_the_requested_origin(checkout_origin: str, ch
             thread.join()
 
 
+@pytest.mark.extended
 def test_lookup_and_fresh_plan_follow_live_origin(checkout_origin: str, checkout_runtime) -> None:
     rt = checkout_runtime
     other = checkout_origin.replace("127.0.0.1", "localhost")
@@ -708,6 +710,7 @@ def test_homebrew_installs_runtime_dependencies() -> None:
         assert re.match(r"[\w.-]+", spec)[0].lower() in resources
 
 
+@pytest.mark.extended
 def test_autofill_plan_keeps_session_and_checks_nested_origins(checkout_origin: str, checkout_runtime) -> None:
     rt = checkout_runtime
     try:
@@ -730,6 +733,7 @@ def test_autofill_plan_keeps_session_and_checks_nested_origins(checkout_origin: 
         rt.execute({"reset": True})
 
 
+@pytest.mark.extended
 def test_implicit_upload_cannot_skip_a_split_wait(checkout_origin: str, checkout_runtime, tmp_path: Path) -> None:
     rt = checkout_runtime
     try:
@@ -781,11 +785,12 @@ def test_implicit_upload_cannot_skip_a_split_wait(checkout_origin: str, checkout
         rt.execute({"reset": True})
 
 
+@pytest.mark.extended
 def test_declarative_form_checks_choices_before_submit_and_suffix(
-    checkout_origin: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    checkout_origin: str, checkout_runtime, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("FMU_MACROS_DIR", str(tmp_path / "macros"))
-    rt = FasterMacUseRuntime()
+    rt = checkout_runtime
     try:
         tab = rt.cua.createBrowserTab("headless", checkout_origin + "/checkout.html")
         tab.evalValue("""() => {
@@ -823,9 +828,10 @@ def test_declarative_form_checks_choices_before_submit_and_suffix(
         tab.callTool("choose", {"state": "CA", "__submit": False}).click("#pay-btn").diff()
         assert tab.evalValue("[clicks, submits]") == [1, 2]
     finally:
-        rt.shutdown()
+        rt.execute({"reset": True})
 
 
+@pytest.mark.extended
 def test_declarative_form_rechecks_fields_and_native_validity(checkout_origin: str, checkout_runtime) -> None:
     rt = checkout_runtime
     try:
@@ -871,6 +877,7 @@ def test_declarative_form_rechecks_fields_and_native_validity(checkout_origin: s
         rt.execute({"reset": True})
 
 
+@pytest.mark.extended
 def test_editor_and_input_listeners_must_accept_the_value_before_click(checkout_origin: str, checkout_runtime) -> None:
     rt = checkout_runtime
     try:
@@ -902,6 +909,7 @@ def test_editor_and_input_listeners_must_accept_the_value_before_click(checkout_
         rt.execute({"reset": True})
 
 
+@pytest.mark.extended
 def test_plain_form_rechecks_earlier_writes_and_native_submission(checkout_origin: str, checkout_runtime) -> None:
     from playwright.sync_api import Error as PlaywrightError
 
@@ -969,6 +977,7 @@ def test_plain_form_rechecks_earlier_writes_and_native_submission(checkout_origi
         rt.execute({"reset": True})
 
 
+@pytest.mark.extended
 def test_prepare_and_lookup_share_mode_and_path_filters(checkout_origin: str, checkout_runtime) -> None:
     rt = checkout_runtime
     try:
@@ -994,6 +1003,7 @@ def test_prepare_and_lookup_share_mode_and_path_filters(checkout_origin: str, ch
         rt.execute({"reset": True})
 
 
+@pytest.mark.extended
 def test_prepared_fields_cannot_follow_in_place_changes(checkout_origin: str, checkout_runtime) -> None:
     rt = checkout_runtime
     try:
@@ -1018,6 +1028,7 @@ def test_prepared_fields_cannot_follow_in_place_changes(checkout_origin: str, ch
         rt.execute({"reset": True})
 
 
+@pytest.mark.extended
 def test_prepared_wrapped_input_matches_live_target(checkout_origin: str, checkout_runtime) -> None:
     rt = checkout_runtime
     try:
@@ -1086,6 +1097,7 @@ def test_prepared_wrapped_input_matches_live_target(checkout_origin: str, checko
         rt.execute({"reset": True})
 
 
+@pytest.mark.extended
 def test_declarative_webmcp_enforces_form_owner(checkout_origin: str, checkout_runtime) -> None:
     rt = checkout_runtime
     try:
@@ -1139,6 +1151,7 @@ def test_declarative_webmcp_enforces_form_owner(checkout_origin: str, checkout_r
         rt.execute({"reset": True})
 
 
+@pytest.mark.extended
 def test_prepared_fields_ignore_presentation_changes(checkout_origin: str, checkout_runtime) -> None:
     rt = checkout_runtime
     try:
@@ -1185,6 +1198,7 @@ def test_prepared_fields_ignore_presentation_changes(checkout_origin: str, check
         rt.execute({"reset": True})
 
 
+@pytest.mark.extended
 def test_plain_focus_keeps_the_original_control_and_prepared_focus_checks_identity(checkout_origin: str, checkout_runtime) -> None:
     rt = checkout_runtime
     try:
@@ -1229,6 +1243,7 @@ def test_plain_focus_keeps_the_original_control_and_prepared_focus_checks_identi
         rt.execute({"reset": True})
 
 
+@pytest.mark.extended
 def test_native_validation_survives_clobbered_novalidate_input(checkout_origin: str, checkout_runtime) -> None:
     rt = checkout_runtime
     try:
@@ -1263,6 +1278,7 @@ def test_native_validation_survives_clobbered_novalidate_input(checkout_origin: 
         rt.execute({"reset": True})
 
 
+@pytest.mark.extended
 def test_form_target_allows_same_document_spa_steps(checkout_origin: str, checkout_runtime) -> None:
     rt = checkout_runtime
     try:
@@ -1345,6 +1361,7 @@ def test_form_target_allows_same_document_spa_steps(checkout_origin: str, checko
         rt.execute({"reset": True})
 
 
+@pytest.mark.extended
 def test_plain_submit_checks_blur_disabled_and_trusted_clicks(checkout_origin: str, checkout_runtime) -> None:
     rt = checkout_runtime
     try:
@@ -1387,6 +1404,7 @@ def test_plain_submit_checks_blur_disabled_and_trusted_clicks(checkout_origin: s
         rt.execute({"reset": True})
 
 
+@pytest.mark.extended
 def test_autofill_choices_require_exact_checked_state(checkout_origin: str, checkout_runtime) -> None:
     rt = checkout_runtime
     try:
@@ -1417,6 +1435,7 @@ def test_autofill_choices_require_exact_checked_state(checkout_origin: str, chec
         rt.execute({"reset": True})
 
 
+@pytest.mark.extended
 def test_matched_rows_keep_their_source_document(checkout_origin: str, checkout_runtime) -> None:
     rt = checkout_runtime
     try:
@@ -1456,6 +1475,7 @@ def test_matched_rows_keep_their_source_document(checkout_origin: str, checkout_
         rt.execute({"reset": True})
 
 
+@pytest.mark.extended
 def test_queued_tool_keeps_origin_after_lookup_or_prepare(checkout_origin: str, checkout_runtime) -> None:
     rt = checkout_runtime
     try:
@@ -1484,6 +1504,7 @@ def test_queued_tool_keeps_origin_after_lookup_or_prepare(checkout_origin: str, 
         rt.execute({"reset": True})
 
 
+@pytest.mark.extended
 def test_live_plan_requires_same_document(checkout_origin: str, checkout_runtime) -> None:
     rt = checkout_runtime
     try:
@@ -1507,6 +1528,7 @@ def test_live_plan_requires_same_document(checkout_origin: str, checkout_runtime
         rt.execute({"reset": True})
 
 
+@pytest.mark.extended
 def test_rejected_fields_files_and_macros_stop_before_click(checkout_origin: str, checkout_runtime, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FMU_MACROS_DIR", str(tmp_path / "macros"))
     rt = checkout_runtime
@@ -1548,6 +1570,7 @@ def test_rejected_fields_files_and_macros_stop_before_click(checkout_origin: str
         rt.execute({"reset": True})
 
 
+@pytest.mark.extended
 def test_form_steps_check_origin_and_stop_before_submit(checkout_origin: str, checkout_runtime) -> None:
     rt = checkout_runtime
     try:
@@ -1570,6 +1593,7 @@ def test_form_steps_check_origin_and_stop_before_submit(checkout_origin: str, ch
         rt.execute({"reset": True})
 
 
+@pytest.mark.extended
 def test_queued_fill_and_autofill_keep_original_origin(checkout_origin: str, checkout_runtime) -> None:
     rt = checkout_runtime
     try:
@@ -1591,6 +1615,7 @@ def test_queued_fill_and_autofill_keep_original_origin(checkout_origin: str, che
         rt.execute({"reset": True})
 
 
+@pytest.mark.extended
 def test_runtime_repl_and_headless_live_dom_roundtrip(checkout_origin: str, checkout_runtime) -> None:
     checkout_url = f"{checkout_origin}/checkout.html"
     rt = checkout_runtime
@@ -2296,6 +2321,7 @@ def test_username_single_text_before_unique_password_fallback_and_ambiguity() ->
         autofill_bridge._handle_targets(text_after_password, ["username"], None, None)
 
 
+@pytest.mark.extended
 def test_form_fingerprint_cache_hit_invalidation_and_value_isolation(checkout_origin: str, checkout_runtime) -> None:
     rt = checkout_runtime
     try:

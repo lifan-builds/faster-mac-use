@@ -26,6 +26,7 @@ if str(ROOT / "src") not in sys.path:
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from _test_env import extended
 from _bg_harness import run_bg_json  # noqa: E402
 
 
@@ -1472,6 +1473,7 @@ return {
         self.assertEqual(eval_calls["n"], 9)
         self.assertGreater(sum(sleeps), 0.5)
 
+    @extended
     def test_10_autofill_bridge_split_otp_adyen_shadow_submit_and_checkbox(self) -> None:
         from test_adversarial_fixtures import _start_route_server
         from fmu import autofill_bridge

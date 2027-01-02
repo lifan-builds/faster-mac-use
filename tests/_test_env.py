@@ -13,6 +13,21 @@ import unittest
 LIVE_MACOS = os.environ.get("FMU_RUN_LIVE_MACOS_FIXTURES") == "1"
 
 
+def extended(test):
+    """Direct unittest runs already include all non-desktop integration tests."""
+    if "pytest" in sys.modules:
+        import pytest
+        return pytest.mark.extended(test)
+    return test
+
+
+def swift_fixture(test):
+    if "pytest" in sys.modules:
+        import pytest
+        return pytest.mark.swift_fixture(test)
+    return unittest.skipUnless(LIVE_MACOS, "Set FMU_RUN_LIVE_MACOS_FIXTURES=1 for Swift fixtures")(test)
+
+
 def live_macos(test):
     """Honor the same opt-in in unittest, including python3 tests/test_fmu.py."""
     if "pytest" in sys.modules:

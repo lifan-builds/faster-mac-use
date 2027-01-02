@@ -21,13 +21,12 @@ from unittest import mock
 import urllib.error
 import urllib.request
 
-os.environ.setdefault("FMU_RUNTIME_SOCK", "/tmp/fmu-test-upload-nav.sock")
-
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from _test_env import extended
 from _bg_harness import run_bg_json, run_bg_node, spawn_bg_node, stop_bg_node  # noqa: E402
 
 from fmu import browser_engine as be  # noqa: E402
@@ -79,6 +78,7 @@ def _make_sparse_file(path: Path, size_bytes: int, head: bytes = b"FMU_HEAD", ta
     return path
 
 
+@extended
 class TestDetachedAndLargeUploadsPlaywright(unittest.TestCase):
     rt: FasterMacUseRuntime
 
@@ -328,6 +328,7 @@ class TestDetachedAndLargeUploadsPlaywright(unittest.TestCase):
             srv.server_close()
 
 
+@extended
 class TestMv3UploadPlumbingAndLargeStream(unittest.TestCase):
     def setUp(self) -> None:
         self._log_tmp = tempfile.TemporaryDirectory(prefix="fmu-mv3-up-logs-")
@@ -758,6 +759,7 @@ return results;
                 self.assertNotIn("result", case["write"])
                 self.assertIn("indeterminate", case["write"]["error"].lower())
 
+    @extended
     def test_large_eval_dedup_append_delta_and_diff_false_override(self) -> None:
         eng = be.BrowserEngine()
         try:
@@ -794,6 +796,7 @@ return results;
         finally:
             eng.shutdown()
 
+    @extended
     def test_waitfor_failon_and_terminal_404_fast_fail_and_fill_file_input(self) -> None:
         js_code = f"""
 const listeners = [];
@@ -870,6 +873,7 @@ globalThis.getComputedStyle = () => ({{ display: "block", visibility: "visible",
         self.assertTrue(any(e.get("reason") == "file_input" for e in out["fillFileEscs"]), out["fillFileEscs"])
         self.assertTrue(bool(out["uploadUid"]))
 
+    @extended
     def test_waitfor_regex_cjk_login_redirect_and_waitfor_eval_change(self) -> None:
         js_code = f"""
 globalThis.window = globalThis;

@@ -461,6 +461,7 @@ def test_p1_2_raw_untruncated_and_html_extract_yaml(tmp_path: Path):
 
     adapter = {
         "site": "transcript-demo",
+        "rate_limit_ms": 1,
         "domain": "transcript.example.test",
         "actions": {
             "transcript": {
@@ -505,6 +506,7 @@ def test_p1_2_raw_untruncated_and_html_extract_yaml(tmp_path: Path):
 # [P1-3] Named tab.click("Log in") ranks <button> ahead of <h1> heading
 # ---------------------------------------------------------------------------
 
+@pytest.mark.extended
 def test_p1_3_named_click_prefers_button_over_heading():
     rt = FasterMacUseRuntime()
     try:
@@ -527,6 +529,7 @@ def test_p1_3_named_click_prefers_button_over_heading():
 # [P1-4] 2-step Auth0 identifier-first autofill & <select> saved-username
 # ---------------------------------------------------------------------------
 
+@pytest.mark.extended
 def test_p1_4_two_step_partial_autofill_and_select_username():
     # Step 1 (Auth0 identifier-first): only email/username field is mounted, password not mounted yet
     step1_fields = [
@@ -683,6 +686,7 @@ def test_p1_5_graphql_soft_auth_detection_and_capture_field_consistency():
 # [P2-1] Auto-learner telemetry blocklist + quiet cua tab observation
 # ---------------------------------------------------------------------------
 
+@pytest.mark.extended
 def test_p2_1_auto_learner_telemetry_blocklist_and_quiet_observe(tmp_path: Path):
     noisy_urls = [
         "https://app.example.test/api/client_offers",

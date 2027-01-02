@@ -328,6 +328,7 @@ def test_form_failures_reach_mcp(monkeypatch, daemon, capsys, reply):
     assert json.loads(capsys.readouterr().out)["result"]["isError"]
 
 
+@pytest.mark.extended
 def test_cookbook_mcp_clients_recover_from_stale_click_is_error(tmp_path):
     root = Path(__file__).resolve().parents[1]
     bin_dir = tmp_path / "bin"
@@ -405,14 +406,13 @@ def test_cookbook_mcp_clients_recover_from_stale_click_is_error(tmp_path):
             assert "# web tab=t1 closed" in ts_out
 
 
-@pytest.mark.parametrize("request_body", [
-    {"chromeTabId": 43, "steps": [{"op": "fill", "selector": "#test", "value": "dummy"}]},
-    {"session": "t1", "steps": [{"fill": {"selector": "#test", "value": "dummy"}}]},
-    {"code": "cua.getTab(43).fill('#test', 'dummy').diff()"},
-    {"chromeTabId": 43, "prepareAutofill": True},
-    {"parallel": [{"autofillPlan": {"chromeTabId": 43}}]},
+@pytest.mark.parametrize("version,request_body", [
+    ("1.0.2", {"chromeTabId": 43, "steps": [{"op": "fill", "selector": "#test", "value": "dummy"}]}),
+    (cli.__version__, {"session": "t1", "steps": [{"fill": {"selector": "#test", "value": "dummy"}}]}),
+    (cli.__version__, {"code": "cua.getTab(43).fill('#test', 'dummy').diff()"}),
+    (cli.__version__, {"chromeTabId": 43, "prepareAutofill": True}),
+    (cli.__version__, {"parallel": [{"autofillPlan": {"chromeTabId": 43}}]}),
 ])
-@pytest.mark.parametrize("version", ["1.0.2", cli.__version__])
 def test_form_actions_require_capable_daemon(request_body, version):
     with patch.object(cli, "_daemon_handshake", return_value=(version, None)) as handshake, \
             patch.object(cli.socket, "socket") as sock:

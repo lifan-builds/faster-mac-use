@@ -86,7 +86,7 @@ def native_fixture(tmp_path_factory):
     return binary
 
 
-@pytest.mark.live_macos
+@pytest.mark.swift_fixture
 @pytest.mark.parametrize("scenario", [
     "streams", "coldWait", "retry", "fallback", "recheck", "ring", "published",
     "coverage", "order", "limits", "lazy", "policy", "click", "cache", "vision", "spaces", "diff",

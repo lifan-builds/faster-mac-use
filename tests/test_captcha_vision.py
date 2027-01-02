@@ -32,7 +32,8 @@ def _frame(**over):
     return st
 
 
-def test_round_clicks_worker_cells_then_verify_until_solved(tmp_path):
+def test_round_clicks_worker_cells_then_verify_until_solved(monkeypatch):
+    monkeypatch.setattr(captcha_vision.time, "sleep", lambda delay: None)
     clicks: list[tuple[float, float]] = []
     state = {"solved": False}
 

@@ -16,7 +16,7 @@ import threading
 import time
 import unittest
 
-from _test_env import live_macos
+from _test_env import live_macos, swift_fixture
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "benchmarks"))
@@ -265,7 +265,7 @@ def _probe_macos_permissions() -> tuple[bool, bool]:
 
 
 class TestNativeBlindSpotContracts(unittest.TestCase):
-    @live_macos
+    @swift_fixture
     @unittest.skipUnless(sys.platform == "darwin", "macOS Swift compiler required")
     def test_swift_production_helpers_b1_to_b6(self) -> None:
         """Exercises REAL production Swift helpers from fmu_ax.swift for B1-B6 (no stand-in closures)."""

@@ -47,6 +47,7 @@ def _mock_doctor(
         patch("fmu.mac_engine.request_accessibility_permission", return_value=ax_req_result) as ax_req_mock,
         patch("fmu.mac_engine.request_screen_capture_permission", return_value=cap_req_result) as cap_req_mock,
         patch("fmu.permissions._read_process_ancestry", return_value=[]),
+        patch("fmu.browser_engine.headless_executable", return_value=None),
         patch("playwright.sync_api.sync_playwright") as pw_mock,
         patch.object(subprocess, "run") as subproc_mock,
     ):
@@ -568,7 +569,7 @@ def test_setup_web_routes_csrf_origin_host_and_click_actions():
     )
     server = setup_web.create_setup_server(ctrl, host="127.0.0.1", port=0)
     port = server.server_address[1]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
     thread.start()
     try:
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)

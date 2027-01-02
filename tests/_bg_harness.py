@@ -18,10 +18,6 @@ EXT_LIB_DIR = EXT_DIR / "lib"
 BG_JS_PATH = EXT_DIR / "background.js"
 
 
-def extension_js_files() -> list[Path]:
-    return [BG_JS_PATH, *sorted(EXT_LIB_DIR.glob("*.js"))]
-
-
 def _relay_setup_js(relay_port: int | None) -> str:
     if relay_port is not None:
         target_url = json.dumps(f"ws://127.0.0.1:{relay_port}/ext")

@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import _test_env  # noqa: F401
+from _test_env import extended
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
@@ -29,6 +29,7 @@ PAGE = """<!doctype html><html><body><main>
 </main></body></html>"""
 
 
+@extended
 class TestCaptchaPreSubmit(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:

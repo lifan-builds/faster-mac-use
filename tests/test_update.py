@@ -170,6 +170,7 @@ def test_setup_failure_reports_installed_version(tmp_path: Path, monkeypatch) ->
     assert not result["ok"] and result["error"] == "setup failed" and result["version"] == "9.9.9"
 
 
+@pytest.mark.extended
 def test_resync_only_existing_targets(tmp_path: Path, monkeypatch) -> None:
     shared = tmp_path / ".agents/skills/browser-routing/SKILL.md"
     shared.parent.mkdir(parents=True)

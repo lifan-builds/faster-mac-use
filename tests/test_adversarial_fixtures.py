@@ -25,13 +25,12 @@ from typing import Any
 import unittest
 from unittest import mock
 
-os.environ.setdefault("FMU_RUNTIME_SOCK", "/tmp/fmu-test-adversarial.sock")
-
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from _test_env import extended
 from _bg_harness import run_bg_json, spawn_bg_node, stop_bg_node  # noqa: E402
 
 from fmu.cua_runtime import FasterMacUseRuntime  # noqa: E402
@@ -115,6 +114,7 @@ def _start_route_server(
     return srv, port
 
 
+@extended
 class TestAdversarialRedirectsAndStrictCsp(unittest.TestCase):
     rt: FasterMacUseRuntime
 

@@ -291,6 +291,7 @@ def test_native_agent_autofill_broker(client, monkeypatch):
     assert not any(v.encode() in observed for v in [*client.expected.values(), issued["handle"]])
 
 
+@pytest.mark.extended
 def test_isolated_private_broker_delivery_and_document_replacement(broker, monkeypatch):
     import asyncio
     from playwright.async_api import Error, async_playwright

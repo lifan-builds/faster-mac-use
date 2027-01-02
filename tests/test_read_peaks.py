@@ -20,6 +20,7 @@ def runtime():
         rt.shutdown()
 
 
+@pytest.mark.extended
 def test_text_reads_order_caps_barriers_and_first_error(runtime, monkeypatch):
     run = runtime.execute_repl_code
     run('t = cua.createBrowserTab("headless", "data:text/html,<p id=a>first</p><p id=b>second</p>")')

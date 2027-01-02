@@ -33,7 +33,7 @@ from fmu import (
 def _start_local_server(handler_cls: type[BaseHTTPRequestHandler]) -> tuple[HTTPServer, str]:
     srv = HTTPServer(("127.0.0.1", 0), handler_cls)
     port = srv.server_address[1]
-    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t = threading.Thread(target=srv.serve_forever, args=(0.01,), daemon=True)
     t.start()
     return srv, f"http://127.0.0.1:{port}"
 
@@ -70,6 +70,7 @@ def test_3_1_goal_router_rung_fallback_and_cache(tmp_path: Path, monkeypatch: py
         adapter = {
             "schema_version": 1,
             "site": "shop-demo",
+            "rate_limit_ms": 1,
             "domain": "127.0.0.1",
             "actions": {
                 "list_products": {

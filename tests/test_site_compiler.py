@@ -121,6 +121,7 @@ def test_compile_edge_cases_and_coerce_args():
 def test_run_site_action_pages_follows_cursor(tmp_path: Path):
     adapter = {
         "domain": "example.test",
+        "rate_limit_ms": 1,
         "actions": {
             "items": {
                 "side_effect": "read", "tier": "mv3_fetch",
@@ -264,6 +265,7 @@ def test_cap_site_output_oversized_row_and_auto_action_selection(tmp_path: Path)
 def test_heal_preserves_sibling_actions_and_reports_contract_diff(tmp_path: Path):
     adapter = {
         "domain": "drift.example.test",
+        "rate_limit_ms": 1,
         "actions": {
             "feed": {
                 "side_effect": "read", "tier": "mv3_fetch",

@@ -22,13 +22,12 @@ from typing import Any
 import unittest
 from unittest import mock
 
-os.environ.setdefault("FMU_RUNTIME_SOCK", "/tmp/fmu-test-tab-ledger.sock")
-
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from _test_env import extended
 from _bg_harness import run_bg_json, run_bg_node, spawn_bg_node, stop_bg_node  # noqa: E402
 
 from fmu import cli  # noqa: E402
@@ -706,6 +705,7 @@ chrome.tabs.query = async () => {
         engine._run_sync(lambda: None)
         page.close.assert_not_called()
 
+    @extended
     def test_playwright_evaluation_timeout_frees_worker(self) -> None:
         engine = self.rt.browser
         session = engine.create_tab("about:blank", mode="headless")
@@ -840,6 +840,7 @@ class CliTests(unittest.TestCase):
             [{"agentTabs": {"op": "cleanup", "dryRun": True, "orphansOnly": True, "format": "json", "idleMinutes": 5.0}}],
         )
 
+    @extended
     def test_mcp_eof_and_sigterm_notify_daemon_session_end(self) -> None:
         with mock.patch.object(cli, "notify_session_end") as notify, mock.patch("sys.stdin", new=io.StringIO("")):
             cli.serve_mcp(None)
@@ -863,6 +864,7 @@ class CliTests(unittest.TestCase):
                 proc.stdout.close()
         self.assertIn("NOTIFIED", out)
 
+    @extended
     def test_agy_cua_style_wrapper_notifies_session_end_on_eof_sigterm_and_sigint(self) -> None:
         """`agy-cua mcp` wraps `fmu.cli.execute_traced` and calls `fmu.cli.main`; the exit hook must still fire."""
         tmp = tempfile.mkdtemp(prefix="fmu-agy-", dir="/tmp")
@@ -1014,6 +1016,7 @@ globalThis.WebSocket.CONNECTING = 0;
 """
 
 
+@extended
 class ExtensionCleanupTests(unittest.TestCase):
     def _run(self, body: str) -> dict[str, Any]:
         proc = run_bg_node(_EXT_PREAMBLE, body, timeout=20.0)

@@ -66,11 +66,11 @@ jobs:
           swiftc -O src/fmu/native/fmu_ax.swift -o "${RUNNER_TEMP}/fmu-ax"
           test -x "${RUNNER_TEMP}/fmu-ax"
 
-      - name: Run offline and headless unit tests
+      - name: Run offline, headless and synthetic Swift tests
         env:
           PYTEST_ADDOPTS: "-o faulthandler_timeout=180 -o faulthandler_exit_on_timeout=true"
         run: |
-          python3 -m pytest -q --durations=15
+          python3 -m pytest -q --extended --swift-fixtures --durations=30
           python3 benchmarks/run_captcha_benchmark.py --repeat 2 --strict
 
       - name: Build package and run import/CLI/MCP smoke tests

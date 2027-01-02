@@ -355,7 +355,7 @@ def test_1_9_codegen_and_http_mcp_server(tmp_path: Path):
         run_action_fn=lambda site, action, args, **kw: {"ok": True, "site": site, "action": action, "data": [{"q": args.get("q")}]},
     )
     port = server.server_address[1]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
     thread.start()
     try:
         with urlopen(f"http://127.0.0.1:{port}/openapi.json", timeout=3) as resp:
@@ -590,6 +590,7 @@ def test_2_6_multi_site_auth_status_and_24h_throttled_refresh(tmp_path: Path, mo
     hf.save_adapter(
         {
             "site": "logged-site",
+            "rate_limit_ms": 1,
             "domain": "logged.example.test",
             "actions": {
                 "me": {
@@ -607,6 +608,7 @@ def test_2_6_multi_site_auth_status_and_24h_throttled_refresh(tmp_path: Path, mo
     hf.save_adapter(
         {
             "site": "expired-site",
+            "rate_limit_ms": 1,
             "domain": "expired.example.test",
             "login_url": "https://expired.example.test/login",
             "autofill_service": "fmu",
@@ -875,7 +877,7 @@ def test_site_serve_rejects_malformed_pages_and_mcp_int_params(tmp_path: Path):
 
     srv = site_serve.create_site_http_server("127.0.0.1", 0, sites_dir=tmp_path)
     port = srv.server_address[1]
-    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t = threading.Thread(target=srv.serve_forever, args=(0.01,), daemon=True)
     t.start()
     try:
         req = urllib.request.Request(
@@ -956,6 +958,7 @@ def test_compiled_adapter_preserves_content_fields_and_raw_flag(tmp_path: Path):
     fields = action["extract"]["fields"]
     assert {"title", "url", "author"} <= set(fields)
     assert "email" not in fields
+    compiled["rate_limit_ms"] = 1
     hf.save_adapter(compiled, sites_dir=tmp_path, merge=False)
 
     # Projected replay returns real content fields (never [{}])
@@ -986,6 +989,7 @@ def test_site_auth_daemon_routing_and_runtime_handlers(tmp_path: Path, monkeypat
     hf.save_adapter(
         {
             "site": "priv-site",
+            "rate_limit_ms": 1,
             "domain": "priv.example.test",
             "actions": {
                 "me": {
@@ -1080,7 +1084,7 @@ def test_site_serve_enforces_sites_filter_and_sdk_uses_site_call(tmp_path: Path,
 
     srv = site_serve.create_site_http_server("127.0.0.1", 0, sites=["allowed-site"], sites_dir=tmp_path)
     port = srv.server_address[1]
-    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t = threading.Thread(target=srv.serve_forever, args=(0.01,), daemon=True)
     t.start()
     try:
         req_ok = urllib.request.Request(
@@ -1167,6 +1171,7 @@ def test_stop_network_capture_preserves_blocked_writes_and_multi_action_heal(tmp
     hf.save_adapter(
         {
             "site": "multi-heal",
+            "rate_limit_ms": 1,
             "domain": "multi.example.test",
             "actions": {
                 "first_ok": {
@@ -1240,6 +1245,7 @@ def test_run_site_action_catches_shape_baseline_degradation_and_graphql_partial_
     hf.save_adapter(
         {
             "site": "shape-demo",
+            "rate_limit_ms": 1,
             "domain": "shape.example.test",
             "actions": {
                 "catalog": {

@@ -43,6 +43,7 @@ from fmu.telemetry import (
 )
 from fmu.browser_runtime_js import (
     IN_PAGE_RUNTIME_JS,
+    IDLE_QUIET_MS,
     STEALTH_PATCH_JS,
     _FMU_RUNTIME_BUNDLE,
     _FMU_RUNTIME_VERSION as _FMU_RUNTIME_VERSION,
@@ -51,7 +52,7 @@ from fmu.browser_runtime_js import (
 )
 from fmu.browser_cdp import (
     evaluate_page,
-    DEFAULT_MAX_EVAL_CHARS,
+    _cap_eval,
     _BROWSER_OPS_ERRORS,
     _CDP_CHAR_KEYS as _CDP_CHAR_KEYS,
     _CDP_SPECIAL_KEYS as _CDP_SPECIAL_KEYS,
@@ -4625,35 +4626,6 @@ class BrowserEngine:
 
         guarded = guarded or bool(step_override and _required_wait(step_override))
 
-        def _cap_return_val(val: Any) -> tuple[Any, str, bool]:
-            if val is None:
-                return None, "", False
-            raw_str = val if isinstance(val, str) else json.dumps(val, ensure_ascii=False)
-            eff_cap: int
-            if max_chars is not None:
-                eff_cap = int(max_chars)
-            else:
-                try:
-                    eff_cap = int(os.environ.get("FMU_MAX_EVAL_CHARS", str(DEFAULT_MAX_EVAL_CHARS)))
-                except ValueError:
-                    eff_cap = DEFAULT_MAX_EVAL_CHARS
-            if eff_cap > 0 and len(raw_str) > eff_cap:
-                if isinstance(val, str):
-                    if max_chars is not None:
-                        capped = val[:eff_cap]
-                    else:
-                        capped = (
-                            f"{val[:eff_cap]}... "
-                            f"[truncated: showing {eff_cap} of {len(val)} chars; set FMU_MAX_EVAL_CHARS to increase]"
-                        )
-                    return capped, capped, True
-                trunc_msg = (
-                    f"{raw_str[:eff_cap]}... "
-                    f"[truncated: showing {eff_cap} of {len(raw_str)} chars; set FMU_MAX_EVAL_CHARS to increase]"
-                )
-                return trunc_msg, trunc_msg, True
-            return val, raw_str, False
-
         def _run_once(force_reattach: bool = False) -> Any:
             t0 = time.perf_counter()
             agent_id = str(agent or "default").strip() or "default"
@@ -4742,7 +4714,7 @@ class BrowserEngine:
                     try:
                         has_val, val = self._eval_step_via_cdp(sess, str(step_item.get("code") or code))
                         esc_ms = (time.perf_counter() - t_esc0) * 1000.0
-                        out_val, out_str, was_trunc = _cap_return_val(val if has_val else None)
+                        out_val, out_str, was_trunc = _cap_eval(val if has_val else None, max_chars)
                         ev_rec: dict[str, Any] = {
                             "surface": "web",
                             "bridge": bridge_kind,
@@ -4821,7 +4793,7 @@ class BrowserEngine:
                 if text_reads:
                     if errs:
                         ops_list = ops_list[:len(raw_vals) + 1]
-                    capped = [_cap_return_val(v) for v in raw_vals]
+                    capped = [_cap_eval(v, preview=False) for v in raw_vals]
                     ret_val = [v for v, _, _ in capped]
                     out_str = "".join(raw for _, raw, _ in capped)
                     was_trunc = any(truncated for _, _, truncated in capped)
@@ -4830,7 +4802,9 @@ class BrowserEngine:
                         ret_val = raw_vals[-1]
                     elif isinstance(eval_outs, list) and eval_outs:
                         ret_val = eval_outs[-1]
-                    ret_val, out_str, was_trunc = _cap_return_val(ret_val)
+                    ret_val, out_str, was_trunc = _cap_eval(
+                        ret_val, max_chars, preview=op_name in ("eval", "evaluate")
+                    )
                 tm = res.get("timings") if isinstance(res.get("timings"), dict) else {}
                 exec_ms = float(tm.get("execMs") or 0.0)
                 tot_js_ms = float(tm.get("totalInPageMs") or 0.0)
@@ -5031,6 +5005,40 @@ class BrowserEngine:
             except _RPC_OR_IO_ERRORS as exc:
                 return {"ok": False, "count": 0, "error": f"{type(exc).__name__}: {exc}", "results": []}
         return {"ok": False, "count": 0, "error": "Chrome MV3 extension bridge is not connected", "results": []}
+
+    def _zero_tab_read(self, req: dict[str, Any]) -> str | None:
+        # An unbound lookup can use a recipe. Explicit browser work (including
+        # selectors, tab handles and observations) keeps its normal semantics.
+        url = req.get("url")
+        if not url or req.get("site2cli") is False:
+            return None
+        steps = req.get("steps") or []
+        if not (steps or req.get("ephemeral") or req.get("site2cli")):
+            return None
+        if req.keys() - {"url", "surface", "steps", "ephemeral", "site2cli", "agent", "cursor",
+                         "sessionLabel", "timeout", "_orca"}:
+            return None
+        if steps:
+            step = steps[0]
+            if len(steps) != 1 or step.keys() - {"op", "action"}:
+                return None
+            if str(step.get("op") or step.get("action")).lower() not in ("text", "readtext", "readmain"):
+                return None
+
+        from fmu.headlessify import list_adapters, run_site_action
+        from fmu.site_url_match import match_zero_tab_read
+
+        try:
+            hit = match_zero_tab_read(_normalize_nav_url(url), list_adapters())
+            if not hit:
+                return None
+            result = run_site_action(hit.site, hit.action, hit.args, bg_fetch_fn=self.bg_fetch)
+        except (OSError, ValueError):
+            # Invalid/unavailable local recipe. The caller still wants a browser read.
+            return None
+        if not result.get("ok"):
+            return None
+        return json.dumps({"site2cli": hit.site, "tabsOpened": 0, **result}, ensure_ascii=False)
 
     def match_adapter_for_url(self, url: str) -> dict[str, Any] | None:
         """[3.7] Match a concrete URL against installed Site2CLI adapters without regexes."""
@@ -5414,6 +5422,9 @@ class BrowserEngine:
             for k in ("reset", "bridgeStatus", "listTabs", "listExtensions")
         ) and not is_self_reload_ext and is_user_stopped():
             return USER_STOPPED_ERROR
+        lookup = self._zero_tab_read(req)
+        if lookup is not None:
+            return lookup
         if "_bridgeRpc" in req:
             rpc = req["_bridgeRpc"]
             bridge = self._ext_bridge
@@ -6459,8 +6470,16 @@ class BrowserEngine:
                 b_step = active_steps[b_idx]
                 b_op = str(b_step.get("op") or b_step.get("action") or "").lower()
                 if b_op in ("wait", "sleep", "delay", "settle"):
-                    pre_steps = active_steps[last_idx:b_idx]
-                    if pre_steps:
+                    # Finish form checks and any CSP escalations before starting
+                    # the wait. Keep the stop/navigation boundary before the suffix.
+                    wait_ms = int(b_step["ms"])
+                    adaptive = wait_ms > IDLE_QUIET_MS and not b_step.get("strict")
+                    chunks = [active_steps[last_idx:b_idx]]
+                    if adaptive:
+                        chunks.append([b_step])
+                    for pre_steps in chunks:
+                        if not pre_steps:
+                            continue
                         t_ip0 = time.perf_counter()
                         res = self._eval_batch_handling_navigation(
                             sess,
@@ -6497,13 +6516,13 @@ class BrowserEngine:
                             had_pre_on_current_page = False
                         else:
                             had_pre_on_current_page = True
-                    wait_ms = int(b_step.get("ms") or 30)
-                    t_wait0 = time.perf_counter()
-                    slept = interruptible_sleep(wait_ms / 1000.0)
-                    fixed_wait_ms += (time.perf_counter() - t_wait0) * 1000.0
-                    if not slept:
-                        return USER_STOPPED_ERROR
-                    if not sess.is_extension and not sess._raw_page.is_closed():
+                    if not adaptive:
+                        t_wait0 = time.perf_counter()
+                        slept = interruptible_sleep(wait_ms / 1000.0)
+                        fixed_wait_ms += (time.perf_counter() - t_wait0) * 1000.0
+                        if not slept:
+                            return USER_STOPPED_ERROR
+                    if not adaptive and not sess.is_extension and not sess._raw_page.is_closed():
                         try:
                             sess._raw_page.wait_for_load_state("domcontentloaded", timeout=5000)
                         except _BROWSER_OPS_ERRORS:
@@ -7058,6 +7077,16 @@ class BrowserEngine:
                     ]
                     if verified_acts:
                         header += f' headless_site="{h_adapter["site"]}" headless_actions={json.dumps(verified_acts[:6])}'
+                    if req.get("site2cli") is not False and all(
+                        str(step.get("op") or step.get("action")).lower()
+                        in ("text", "readtext", "readmain", "snapshot", "diff")
+                        for step in active_steps
+                    ):
+                        from fmu.site_url_match import match_zero_tab_read
+
+                        hit = match_zero_tab_read(sess.last_url, [h_adapter])
+                        if hit:
+                            header += " zero_tab=" + json.dumps({"site": hit.site, "action": hit.action, "args": hit.args})
                     if verified_acts or any(a.get("compiled") for a in h_adapter["actions"].values()):
                         header += f' site_cli="fmu site show {h_adapter["site"]}"'
                 elif first_lookup and key[0] and not is_sensitive_host(key[0]):
@@ -7109,15 +7138,18 @@ class BrowserEngine:
             sess._last_eval_outputs.clear()
         any_eval_truncated = False
         if res.get("evalOutputs"):
+            # Text reads share evalOutputs with eval steps but have their own
+            # extraction limit. Do not shift the following eval's maxChars.
             eval_steps_meta = [
-                s
+                s if op in ("eval", "evaluate") else None
                 for s in active_steps
-                if isinstance(s, dict) and str(s.get("op") or s.get("action") or "").lower() in ("eval", "evaluate")
+                if (op := str(s.get("op") or s.get("action") or "").lower())
+                in ("eval", "evaluate", "text", "readtext", "readmain")
             ]
             allow_eval_diff = req.get("diff") is not False
             for idx_ev, ev in enumerate(res["evalOutputs"]):
                 ev_step = eval_steps_meta[idx_ev] if idx_ev < len(eval_steps_meta) else None
-                ov = int(ev_step["maxChars"]) if ev_step and ev_step.get("maxChars") is not None else None
+                ov = ev_step.get("maxChars") if ev_step else None
                 fmt_ev, was_trunc = _format_eval_output_with_flag(ev, max_chars_override=ov)
                 if was_trunc:
                     any_eval_truncated = True

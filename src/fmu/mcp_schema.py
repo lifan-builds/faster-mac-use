@@ -25,7 +25,7 @@ MCP_TOOL_SCHEMA = {
     "inputSchema": {
         "type": "object",
         "properties": {
-            "code": {"type": "string", "description": "Use indented Python for loops and control flow. Run page JavaScript in tab.evalValue(...). tab.waitForValue(readOnlyJS, timeoutMs) returns the first value other than undefined. tab.requireWait(condition, timeoutMs) stops on failure. tab.id identifies any tab, tab.chromeTabId is numeric or None. app.snapshot() reads full AX, app.diff() returns changes; on # ax_blind canvas apps, use app.ocr() (if permitted) or ask the user before optional handoff to an exposed host computer-use tool or manual Skydive."},
+            "code": {"type": "string", "description": "Use indented Python for loops and control flow. Run page JavaScript in tab.evalValue(...). Oversized eval returns a preview. Retrieve with fmu site result RESULT_ID or set maxChars=0 for full output. tab.waitForValue(readOnlyJS, timeoutMs) returns the first value other than undefined. tab.requireWait(condition, timeoutMs) stops on failure. tab.id identifies any tab, tab.chromeTabId is numeric or None. app.snapshot() reads full AX, app.diff() returns changes; on # ax_blind canvas apps, use app.ocr() (if permitted) or ask the user before optional handoff to an exposed host computer-use tool or manual Skydive."},
             "agent": {"type": "string", "description": "Optional sub-agent cursor ID"},
             "sessionLabel": {"type": "string", "description": "Task label for the Chrome Agent tab group"},
             "timeout": {"type": "number", "description": "Total response window in seconds for long indirect waits, up to 180. Can extend the automatic window without changing the page condition deadline."},
@@ -36,6 +36,7 @@ MCP_TOOL_SCHEMA = {
             "closedTabs": {"type": ["boolean", "object"], "description": "List recently auto-reaped agent tabs"},
             "handoff": {"type": "boolean", "description": "Mark tab as human handoff (never auto-closed)"},
             "keepReason": {"type": "string", "description": "Reason for keeping a handoff tab open"},
+            "site2cli": {"type": "boolean", "description": "Try a matching zero-tab read for a URL lookup (automatic for ephemeral or whole-page text reads). False forces the browser. A miss or failed recipe falls back to the browser."},
             "ephemeral": {"type": "boolean", "description": "Mark tab as short-TTL ephemeral lookup"},
             "audio": {"type": "boolean", "description": "Allow tab audio (agent tabs auto-mute when audible by default)"},
             "keep": {"type": "array", "items": {"type": ["integer", "string"]}},
@@ -101,7 +102,7 @@ MCP_TOOL_SCHEMA = {
             "ocr": {"type": "boolean", "description": "Read native window text after the batch."},
             "ocrMode": {"type": "string", "enum": ["auto", "delta", "full"], "default": "auto",
                         "description": "Native OCR can return compact changes. Use full for all labels."},
-            "steps": {"type": "array", "items": {"type": "object"}, "description": "Batched UI steps ({op, uid|target|selector, value}). Native waitForVisualChange(timeoutMs, clip, minChangedPx) and waitForVisualQuiet(quietMs, timeoutMs, clip) use window-relative {x,y,w,h} points. Native ocr accepts clip and ocrMode. In structured web steps only, set required:true on waitFor to stop later steps on failure."},
+            "steps": {"type": "array", "items": {"type": "object"}, "description": "Batched UI steps ({op, uid|target|selector, value}). Web wait(ms) returns on page quiet. Use {wait:500,strict:true} or tab.wait(500, strict=True) for literal sleep. Native waitForVisualChange(timeoutMs, clip, minChangedPx) and waitForVisualQuiet(quietMs, timeoutMs, clip) use window-relative {x,y,w,h} points. Native ocr accepts clip and ocrMode. In structured web steps only, set required:true on waitFor to stop later steps on failure."},
             "reset": {"type": "boolean"},
         },
     },

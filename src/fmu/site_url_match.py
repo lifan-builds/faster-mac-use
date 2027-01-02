@@ -288,3 +288,43 @@ def match_url(
 
     matches.sort(key=lambda m: (-m.score, m.site, m.action))
     return matches
+
+
+def match_zero_tab_read(url: str, adapters: list[dict[str, Any]]) -> UrlMatch | None:
+    """Pick a runnable read, even when a more specific write shares the URL."""
+    from fmu.headlessify import _classify_side_effect
+
+    target = urlparse(url)
+    by_site = {ad["site"]: ad for ad in adapters if ad.get("site") and ad.get("domain")}
+    for hit in match_url(url, list(by_site.values())):
+        spec = by_site[hit.site]["actions"][hit.action]
+        request = spec.get("request")
+        if not isinstance(request, dict) or not request.get("url"):
+            continue
+        if spec.get("tier", "http") not in ("http", "mv3_fetch") or spec.get("steps"):
+            continue
+        if spec.get("side_effect", "read") != "read" or _classify_side_effect(
+            request.get("method"), request.get("body")
+        ) != "read":
+            continue
+        response = spec.get("response")
+        if (isinstance(response, dict) and response.get("format") == "file"
+                or (spec.get("contract") or {}).get("content_type") == "file"):
+            continue
+        template = urlparse(hit.template)
+        try:
+            if template.scheme != target.scheme or template.port != target.port:
+                continue
+        except ValueError:  # Invalid port in a learned template.
+            continue
+        # match_url also offers the bare endpoint as a discovery hint. A
+        # conflicting fixed query value must not select that recipe for replay.
+        if hit.template == request["url"] and request.get("query") and not template.query:
+            continue
+        if any(
+            name not in hit.args and isinstance(arg, dict) and arg.get("required") and "default" not in arg
+            for name, arg in (spec.get("args") or {}).items()
+        ):
+            continue
+        return hit
+    return None

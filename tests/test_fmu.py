@@ -1517,7 +1517,7 @@ globalThis.chrome = {
                             {"op": "click", "target": "NonExistentButton"},
                         ],
                     })
-                self.rt.execute({"surface": "web", "session": "t1", "steps": [{"op": "wait", "ms": 900}]})
+                self.rt.execute({"surface": "web", "session": "t1", "steps": [{"op": "wait", "ms": 900, "strict": True}]})
                 with (
                     mock.patch.object(self.rt.mac, "ensure_daemon", return_value=False),
                     mock.patch("fmu.mac_engine.socket.socket") as sock,
@@ -1735,7 +1735,7 @@ globalThis.chrome = {
                     {
                         "surface": "web",
                         "session": "t1",
-                        "steps": [{"op": "wait", "ms": 3000}],
+                        "steps": [{"op": "wait", "ms": 3000, "strict": True}],
                     }
                 )
                 inflight_results.append(res)
@@ -2168,7 +2168,10 @@ globalThis.chrome = {
                     )
                 }
             )
-            self.assertIn("[truncated: showing 512 of 5000 chars; set FMU_MAX_EVAL_CHARS to increase]", trunc_out)
+            preview = json.loads(next(line[2:] for line in trunc_out.splitlines() if line.startswith("> ")))
+            self.assertTrue(preview["truncated"])
+            self.assertEqual(preview["length"], 5000)
+            self.assertLess(len(json.dumps(preview)), 512)
         finally:
             if prev_cap is None:
                 os.environ.pop("FMU_MAX_EVAL_CHARS", None)
@@ -3471,7 +3474,7 @@ app.run()
                             'const a = await tab.eval("\'A\'.repeat(20000)").diff();\n'
                             'const b = await tab.eval("\'B\'.repeat(20000)", 22000).diff();\n'
                             'const v = await tab.evalValue("123 + 456");\n'
-                            'return JSON.stringify({ truncA: a.includes("[truncated: showing 16000 of 20000 chars"), truncB: b.includes("[truncated:"), notB: !b.includes("[truncated:"), v });'
+                            'return JSON.stringify({ truncA: a.includes("resultId"), truncB: b.includes("resultId"), notB: b.length >= 20000, v });'
                         )
                     }
                 )
@@ -8089,7 +8092,9 @@ run().catch(e => { console.error(e); process.exit(1); });
 
                 # evaluate_value enforces FMU_MAX_EVAL_CHARS by default
                 capped_val = rt.browser.evaluate_value("'Z'.repeat(20000)", mode="headless")
-                self.assertIn("[truncated: showing 16000 of 20000 chars", capped_val)
+                self.assertTrue(capped_val["truncated"])
+                self.assertEqual(capped_val["length"], 20000)
+                self.assertEqual(capped_val["type"], "string")
 
                 # Strict-CSP quoted arrow callback ("() => document.title") invokes the function instead of stringifying it
                 csp_html = Path(td) / "strict_csp.html"

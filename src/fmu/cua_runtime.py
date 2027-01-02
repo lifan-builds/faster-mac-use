@@ -1011,9 +1011,13 @@ class TabHandle(_AnnotationActions):
         self._pending_steps.append({"op": "press", "key": str(key)})
         return self
 
-    def wait(self, ms: int | float = 250) -> TabHandle:
+    def wait(self, ms: int | float = 250, *, strict: bool = False) -> TabHandle:
+        """Wait up to ms for page quiet, or sleep the full duration with strict=True."""
         self._fresh = False
-        self._pending_steps.append({"op": "wait", "ms": max(0, int(round(float(ms))))})
+        step = {"op": "wait", "ms": max(0, int(round(float(ms))))}
+        if strict:
+            step["strict"] = True
+        self._pending_steps.append(step)
         return self
 
     sleep = wait

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from itertools import islice
 import json
 import os
 import random
@@ -343,22 +344,58 @@ _JS_NON_EXPR_STMT_RE = re.compile(
 )
 
 
-def _format_eval_output_with_flag(val: Any, max_chars_override: int | None = None) -> tuple[str, bool]:
-    s = val if isinstance(val, str) else json.dumps(val, ensure_ascii=False)
-    if max_chars_override is not None:
-        max_chars = int(max_chars_override)
+def _cap_eval(
+    val: Any, max_chars: int | None = None, *, rendered: bool = False, preview: bool = True,
+) -> tuple[Any, str, bool]:
+    """Share the inline budget between typed evalValue and rendered batch outputs."""
+    if val is None and not rendered:
+        return None, "", False
+    raw = val if isinstance(val, str) else json.dumps(val, ensure_ascii=False)
+    if max_chars is not None:
+        max_chars = int(max_chars)
     else:
         try:
             max_chars = int(os.environ.get("FMU_MAX_EVAL_CHARS", str(DEFAULT_MAX_EVAL_CHARS)))
         except ValueError:
             max_chars = DEFAULT_MAX_EVAL_CHARS
-    if max_chars > 0 and len(s) > max_chars:
-        return (
-            f"{s[:max_chars]}... "
-            f"[truncated: showing {max_chars} of {len(s)} chars; set FMU_MAX_EVAL_CHARS to increase]",
-            True,
-        )
-    return s, False
+    if max_chars <= 0 or len(raw) <= max_chars:
+        return val, raw, False
+    if not preview:
+        # Text reads keep their string contract. Required waits reject overflow.
+        clipped = (f"{raw[:max_chars]}... [truncated: showing {max_chars} of {len(raw)} chars; "
+                   "set FMU_MAX_EVAL_CHARS to increase]")
+        return clipped, clipped, True
+
+    from fmu.site_results import store_result
+
+    # The batch protocol renders objects as JSON strings before crossing the bridge.
+    if rendered and raw.startswith(("{", "[")):
+        try:
+            val = json.loads(raw)
+        except (ValueError, RecursionError):
+            val = raw
+    kind = {dict: "object", list: "array", str: "string", bool: "boolean"}.get(type(val), "number")
+    sample = val[0] if isinstance(val, list) and val else val
+    edge = min(96, max(1, max_chars // 8))
+    out = {
+        "truncated": True, "type": kind, "chars": len(raw),
+        "length": len(val) if isinstance(val, (dict, list, str)) else len(raw),
+        "head": raw[:edge], "tail": raw[-edge:],
+    }
+    if isinstance(sample, dict):
+        out["keys"] = [str(k)[:32] for k in islice(sample, 5)]
+    if isinstance(val, list) and val:
+        out["shape"] = [len(val)] + ([len(sample)] if isinstance(sample, (list, dict)) else [])
+    try:
+        out["resultId"] = store_result(val, action="eval")["result_id"]
+    except OSError:
+        out["cacheError"] = "Result storage unavailable"
+    return out, json.dumps(out, ensure_ascii=False, separators=(",", ":")), True
+
+
+def _format_eval_output_with_flag(val: Any, max_chars_override: int | None = None) -> tuple[str, bool]:
+    _, text, truncated = _cap_eval(val, max_chars_override, rendered=True)
+    return text, truncated
 
 
 def _format_eval_output(val: Any, max_chars_override: int | None = None) -> str:

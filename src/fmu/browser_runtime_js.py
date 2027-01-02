@@ -205,6 +205,8 @@ _IFRAME_PROBE_JS = r"""(arg) => {
 
 _FMU_RUNTIME_VERSION = "1.1.0"
 
+IDLE_QUIET_MS = 150
+
 IN_PAGE_RUNTIME_JS = r"""
 (() => {
   const FMU_RUNTIME_VERSION = "1.1.0";
@@ -2258,6 +2260,37 @@ IN_PAGE_RUNTIME_JS = r"""
     }
 
     throw new Error("Target is not an editable field");
+  }
+
+  function waitForIdle(step) {
+    const ms = Number(step.ms ?? 25);
+    const quietMs = __IDLE_QUIET_MS__;
+    if (step.strict || ms <= quietMs) return new Promise(resolve => setTimeout(resolve, ms));
+    return new Promise(resolve => {
+      // Share the DOM observer with waitFor. Resource completions restart
+      // the quiet window, but never extend the caller's absolute deadline.
+      let quietTimer;
+      const resources = typeof PerformanceObserver === "function"
+        ? new PerformanceObserver(activity) : null;
+      const deadline = setTimeout(finish, ms);
+      function finish() {
+        clearTimeout(deadline);
+        clearTimeout(quietTimer);
+        resources?.disconnect();
+        waiters.delete(activity);
+        window.removeEventListener("load", activity);
+        resolve();
+      }
+      function activity() {
+        if (store.navigating) return finish();
+        clearTimeout(quietTimer);
+        if (document.readyState === "complete") quietTimer = setTimeout(finish, quietMs);
+      }
+      resources?.observe({entryTypes: ["resource"]});
+      waiters.add(activity);
+      window.addEventListener("load", activity);
+      activity();
+    });
   }
 
   async function waitQuietDom(quietMs = 5, maxWaitMs = 30) {
@@ -4837,7 +4870,7 @@ ${expr}
           continue;
         }
         if (op === "wait" || op === "sleep" || op === "delay" || op === "settle") {
-          await new Promise(r => setTimeout(r, Number(s.ms || 25)));
+          await waitForIdle(s);
           if (store.navigating) return makeNavigatedEarlyReturn(i + 1);
           continue;
         }
@@ -5642,5 +5675,6 @@ ${expr}
 """
 
 # MV3 and the page both cache the runtime across daemon upgrades within a release.
+IN_PAGE_RUNTIME_JS = IN_PAGE_RUNTIME_JS.replace("__IDLE_QUIET_MS__", str(IDLE_QUIET_MS))
 _FMU_RUNTIME_BUNDLE = sha256(IN_PAGE_RUNTIME_JS.encode()).hexdigest()[:16]
 IN_PAGE_RUNTIME_JS = IN_PAGE_RUNTIME_JS.replace("__FMU_BUNDLE__", _FMU_RUNTIME_BUNDLE)
